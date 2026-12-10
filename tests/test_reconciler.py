@@ -27,6 +27,7 @@ from models.reconcile import (
     ReconcileDecision, MergeGroup, DetailConflict, PossibleDuplicate,
     DateDecision, DatedEvent, PlacementDecision, GapPlacement,
 )
+from agents.llm_client import DEFAULT_MODELS
 from agents.reconciler import (
     Reconciler, _combine_group, _resolve_scope, _resolve_player_name,
     _short_name_veto, _validate_decision, _dedup_quotes, _dedup_details,
@@ -1179,3 +1180,28 @@ def test_entity_for_prompt_key_order_is_stable_all_types(Model):
     data = _entity_for_prompt(Model(**kwargs))
     assert list(data) == _PROMPT_KEY_ORDER[Model]        # hardcoded ref -> catches a reorder
     assert "name_sources" not in json.dumps(data) and "source_files" not in json.dumps(data)
+
+
+# --- reconciler request: the max_tokens budget, and no temperature on Opus 5.5 ---
+# (A plain Reconciler() runs on BaseAgent's default model; only the orchestrator's
+# resolver applies the RECONCILE default, so the last test passes it explicitly.)
+def test_default_max_tokens_reaches_the_request():
+    # Opus 5.5 thinks before answering and its thinking counts against max_tokens, so
+    # the default budget must cover thinking + the decision JSON.
+    rec = make_reconciler([GOOD_MERGE])
+    rec.reconcile(_typo_pair())
+    assert rec.client.messages.calls[0]["max_tokens"] == 16384
+
+
+def test_explicit_max_tokens_still_wins():
+    rec = make_reconciler([GOOD_MERGE], max_tokens=4096)
+    rec.reconcile(_typo_pair())
+    assert rec.client.messages.calls[0]["max_tokens"] == 4096
+
+
+def test_reconcile_on_default_model_sends_no_temperature():
+    # Opus 5.5 returns a 400 for any temperature, so a reconcile call on the default
+    # model must not carry one (it still reconciles normally).
+    rec = make_reconciler([GOOD_MERGE], model=DEFAULT_MODELS["RECONCILE"])
+    assert len(rec.reconcile(_typo_pair())) == 1
+    assert "temperature" not in rec.client.messages.calls[0]

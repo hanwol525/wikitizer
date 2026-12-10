@@ -16,6 +16,12 @@ Coverage:
     retries-then-succeeds (proving the retry fired via call count); and raises
     after exactly max_json_retries attempts with the last raw text attached.
   * the dev-only on-disk cache: a repeat call is served from disk, not the API.
+  * temperature only where the model accepts one: omitted for Opus 5.5 (the rest of
+    the request unchanged), sent for a non-Claude slug, and the skip logged once per
+    model name.
+  * the early-stop warning: max_tokens / refusal each warn once and still return the
+    text; end_turn and a response with no stop_reason at all stay quiet; a reply cut
+    off by thinking still goes through call_claude_json's normal retry.
 """
 
 import json
@@ -23,7 +29,9 @@ import logging
 
 import pytest
 
+import agents.base as base_module
 from agents.base import BaseAgent, ClaudeJSONError, strip_code_fences
+from agents.llm_client import _Response
 
 
 # --- fake client ------------------------------------------------------------
@@ -44,8 +52,12 @@ class FakeNonTextBlock:
 
 
 class FakeResponse:
-    def __init__(self, blocks):
+    """``stop_reason`` mirrors the real SDK Message's optional field. The default
+    ``None`` (what every older test gets) never triggers the early-stop warning."""
+
+    def __init__(self, blocks, stop_reason=None):
         self.content = blocks
+        self.stop_reason = stop_reason
 
 
 class FakeMessages:
@@ -54,7 +66,8 @@ class FakeMessages:
     ``responses`` is a list of specs consumed one per call; once a single spec
     remains it is returned for every further call (so a one-element list models
     "always returns the same thing"). A spec is either a ``str`` (-> one text
-    block) or an explicit list of block objects.
+    block), an explicit list of block objects, or a ready-made response object
+    (e.g. a ``FakeResponse`` carrying a ``stop_reason``), returned as-is.
     """
 
     def __init__(self, responses):
@@ -64,6 +77,8 @@ class FakeMessages:
     def create(self, **kwargs):
         self.calls.append(kwargs)
         spec = self._responses.pop(0) if len(self._responses) > 1 else self._responses[0]
+        if not isinstance(spec, (str, list)):
+            return spec  # a ready-made response object
         blocks = [FakeTextBlock(spec)] if isinstance(spec, str) else spec
         return FakeResponse(blocks)
 
@@ -79,6 +94,13 @@ class FakeClient:
 
 def make_agent(responses, **kwargs):
     return BaseAgent(client=FakeClient(responses), **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def fresh_temperature_skip_log(monkeypatch):
+    # The once-per-model "temperature skipped" log is module-level state. Give every test
+    # its own empty set so test order can't decide whether a line was already logged.
+    monkeypatch.setattr(base_module, "_temperature_skip_logged", set())
 
 
 # --- strip_code_fences ------------------------------------------------------
@@ -150,6 +172,139 @@ def test_call_claude_sends_expected_request_params():
     assert sent["messages"] == [
         {"role": "user", "content": "extract from: Lake Mundi is huge"}
     ]
+
+
+# --- call_claude: temperature only where the model accepts one ---------------
+
+def test_call_claude_omits_temperature_for_opus_5_5():
+    # Opus 5.5 returns a 400 for ANY temperature, so the request must not carry one,
+    # and nothing else may change: same model, max_tokens, cached system block, message.
+    client = FakeClient(["ok"])
+    agent = BaseAgent(client=client, model="claude-opus-5-5", temperature=0.2, max_tokens=16384)
+    agent.call_claude("you are a reconciler", "merge these")
+
+    sent = client.messages.calls[0]
+    assert set(sent) == {"model", "max_tokens", "system", "messages"}  # no temperature, no thinking
+    assert sent["model"] == "claude-opus-5-5"
+    assert sent["max_tokens"] == 16384
+    assert sent["system"] == [
+        {"type": "text", "text": "you are a reconciler",
+         "cache_control": {"type": "ephemeral"}}
+    ]
+    assert sent["messages"] == [{"role": "user", "content": "merge these"}]
+
+
+def _temperature_skip_lines(caplog):
+    return [r for r in caplog.records
+            if "does not accept a custom temperature" in r.getMessage()]
+
+
+@pytest.mark.parametrize("slug", ["z-ai/glm-5.2", "deepseek/deepseek-v4.1-flash-1017"])
+def test_call_claude_sends_temperature_for_non_claude_slug(caplog, slug):
+    # OpenRouter-style slugs always get the agent's temperature, and must not log a
+    # misleading "temperature skipped" line while it is in fact being sent.
+    client = FakeClient(["ok"])
+    agent = BaseAgent(client=client, model=slug, temperature=0.2)
+    with caplog.at_level(logging.INFO, logger="agents.base"):
+        agent.call_claude("sys", "usr")
+    assert client.messages.calls[0]["temperature"] == 0.2
+    assert _temperature_skip_lines(caplog) == []
+
+
+def test_temperature_skip_is_logged_once_per_model(caplog):
+    # 0.0 (the noise filter's value, not BaseAgent's 0.2 default) so the line provably
+    # reports the agent's own temperature.
+    first = make_agent(["ok"], model="claude-opus-5-5", temperature=0.0)
+    second = make_agent(["ok"], model="claude-opus-5-5", temperature=0.0)
+    with caplog.at_level(logging.INFO, logger="agents.base"):
+        first.call_claude("sys", "usr")
+        first.call_claude("sys", "usr")   # same agent again -> no second line
+        second.call_claude("sys", "usr")  # another agent, same model -> still none
+    lines = _temperature_skip_lines(caplog)
+    assert len(lines) == 1
+    assert lines[0].levelno == logging.INFO
+    assert "claude-opus-5-5" in lines[0].getMessage()
+    assert "0.0" in lines[0].getMessage()  # names the temperature that was NOT applied
+
+
+def test_temperature_skip_log_is_per_model_not_global(caplog):
+    # Once per model NAME: a second skipping model gets its own line, and a model that
+    # accepts temperature never logs one.
+    with caplog.at_level(logging.INFO, logger="agents.base"):
+        make_agent(["ok"], model="claude-opus-5-5").call_claude("sys", "usr")
+        make_agent(["ok"], model="claude-opus-4-8").call_claude("sys", "usr")
+        make_agent(["ok"], model="claude-sonnet-4-6").call_claude("sys", "usr")
+    logged = [r.getMessage() for r in _temperature_skip_lines(caplog)]
+    assert len(logged) == 2
+    assert any("claude-opus-5-5" in m for m in logged)
+    assert any("claude-opus-4-8" in m for m in logged)
+    assert not any("claude-sonnet-4-6" in m for m in logged)
+
+
+# --- call_claude: early-stop warning (max_tokens / refusal) ------------------
+
+class NamedAgent(BaseAgent):
+    """A subclass, so the warning provably names type(self), not a hardcoded BaseAgent."""
+
+
+def _base_warnings(caplog):
+    return [r for r in caplog.records
+            if r.name == "agents.base" and r.levelno == logging.WARNING]
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"])
+def test_early_stop_logs_one_warning_and_still_returns_text(caplog, stop_reason):
+    cut_off = FakeResponse([FakeTextBlock('{"merges": [')], stop_reason=stop_reason)
+    client = FakeClient([cut_off])
+    agent = NamedAgent(client=client, model="claude-opus-5-5")
+    with caplog.at_level(logging.WARNING, logger="agents.base"):
+        text = agent.call_claude("sys", "usr")
+    assert text == '{"merges": ['  # warn only: the text comes back unchanged...
+    assert client.call_count == 1  # ...and call_claude does not retry on its own
+    warnings = _base_warnings(caplog)
+    assert len(warnings) == 1
+    msg = warnings[0].getMessage()
+    assert stop_reason in msg
+    assert "claude-opus-5-5" in msg
+    assert "NamedAgent" in msg
+
+
+def test_end_turn_logs_no_warning(caplog):
+    done = FakeResponse([FakeTextBlock("done")], stop_reason="end_turn")
+    agent = BaseAgent(client=FakeClient([done]))
+    with caplog.at_level(logging.WARNING, logger="agents.base"):
+        assert agent.call_claude("sys", "usr") == "done"
+    assert _base_warnings(caplog) == []
+
+
+def test_response_without_stop_reason_logs_no_warning(caplog):
+    # The OpenAI-compat wrapper's response has no stop_reason attribute at all; reading
+    # it must neither crash nor warn.
+    resp = _Response("done")
+    assert not hasattr(resp, "stop_reason")
+    agent = BaseAgent(client=FakeClient([resp]))
+    with caplog.at_level(logging.WARNING, logger="agents.base"):
+        assert agent.call_claude("sys", "usr") == "done"
+    assert _base_warnings(caplog) == []
+
+
+def test_reply_cut_off_by_thinking_warns_and_json_retry_still_recovers(caplog):
+    # Opus 5.5 shape: thinking blocks come first and count against max_tokens. If the
+    # thinking eats the whole budget there is no text block at all -> "" -> the normal
+    # call_claude_json re-ask (unchanged), now with the cause visible in the log.
+    thinking_only = FakeResponse([FakeNonTextBlock("thinking")], stop_reason="max_tokens")
+    complete = FakeResponse([FakeNonTextBlock("thinking"), FakeTextBlock('{"merges": []}')],
+                            stop_reason="end_turn")
+    client = FakeClient([thinking_only, complete])
+    agent = BaseAgent(client=client, model="claude-opus-5-5", cache=False)  # a disk hit would skip the calls
+    with caplog.at_level(logging.WARNING, logger="agents.base"):
+        assert agent.call_claude_json("sys", "usr") == {"merges": []}
+    assert client.call_count == 2
+    warnings = [r.getMessage() for r in _base_warnings(caplog)]
+    assert any("stop_reason=max_tokens" in m for m in warnings)
+    # Exactly one parse-failure re-ask: call_claude returned the empty text and
+    # call_claude_json retried, rather than call_claude retrying by itself.
+    assert sum("invalid JSON" in m for m in warnings) == 1
 
 
 # --- call_claude_json -------------------------------------------------------

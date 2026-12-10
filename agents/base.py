@@ -34,9 +34,34 @@ from typing import Optional, Union
 
 from json_repair import repair_json
 
-from agents.llm_client import DEFAULT_BIG_MODEL, build_llm_client
+from agents.llm_client import DEFAULT_BIG_MODEL, build_llm_client, sends_temperature
 
 logger = logging.getLogger(__name__)
+
+# Stop reasons meaning the reply ended before the model finished: the max_tokens budget ran
+# out (on a thinking model, possibly mid-thought), or a safety classifier declined. Either
+# way the text is probably cut off or empty. Empty text fails to parse and gets re-asked,
+# but a reply cut off mid-JSON is often "repaired" by loads_tolerant into a shorter, valid
+# result, so the warning can be the only sign that anything was lost.
+_EARLY_STOP_REASONS = ("max_tokens", "refusal")
+
+# Model names whose skipped temperature has already been logged (see
+# _log_temperature_skipped_once). Deliberately unlocked: under the thread pool the worst
+# case is a duplicate line from each thread that races the first one.
+_temperature_skip_logged = set()
+
+
+def _log_temperature_skipped_once(model: str, temperature: float) -> None:
+    """Log, once per model name, that ``model`` gets the API's default temperature instead
+    of the agent's own. It's the only sign that, say, the noise filter's 0.0 isn't being
+    applied after NOISE moves to a newer Claude model."""
+    if model in _temperature_skip_logged:
+        return
+    _temperature_skip_logged.add(model)
+    logger.info(
+        "Model %s does not accept a custom temperature; sending the model default instead of %s",
+        model, temperature,
+    )
 
 
 def strip_code_fences(text: str) -> str:
@@ -162,10 +187,25 @@ class BaseAgent:
     def call_claude(self, system_prompt: str, user_message: str) -> str:
         """One Messages API call; returns the concatenated text of the response.
 
-        A single user-role message, the instance's model/temperature/max_tokens,
-        and ``system_prompt`` as the system prompt. We deliberately do NOT retry
+        A single user-role message, the instance's model and max_tokens, and
+        ``system_prompt`` as the system prompt. The instance's temperature is sent
+        only when :func:`agents.llm_client.sends_temperature` allows it for the
+        model: newer Claude models (Opus 5.5 among them) reject a custom
+        temperature with a 400, so their request omits it and the API default
+        applies (logged once per model, at info). We deliberately do NOT retry
         here -- the SDK's ``max_retries`` already covers HTTP-level failures, and
         a content-level (JSON) retry belongs in :meth:`call_claude_json`.
+
+        **Early stops are warned about, not handled:** a ``stop_reason`` of
+        ``max_tokens`` or ``refusal`` logs a warning naming the agent, model and
+        stop reason, and the text is still returned exactly as-is. Without it, an
+        empty reply (a refusal, or thinking that used the whole budget) shows up
+        only as an unexplained JSON parse failure, and a reply cut off mid-JSON is
+        often completed by the json_repair fallback (:func:`loads_tolerant`, which
+        the reconciler's parser falls back on too) into a valid but shorter result,
+        so the warning may be the only sign that anything was lost. ``stop_reason``
+        is read with ``getattr`` because the OpenAI-compat response (and the test
+        fakes) don't carry one.
 
         Deliberately cache-free: the dev cache lives in :meth:`call_claude_json`
         and is written only after a response parses, so it can't poison the
@@ -187,14 +227,24 @@ class BaseAgent:
         only at the ``create`` call, so the dev cache key (which hashes the string)
         is untouched.
         """
-        response = self.client.messages.create(
+        kwargs = dict(
             model=self.model,
             max_tokens=self.max_tokens,
-            temperature=self.temperature,
             system=[{"type": "text", "text": system_prompt,
                      "cache_control": {"type": "ephemeral"}}],
             messages=[{"role": "user", "content": user_message}],
         )
+        if sends_temperature(self.model):
+            kwargs["temperature"] = self.temperature
+        else:
+            _log_temperature_skipped_once(self.model, self.temperature)
+        response = self.client.messages.create(**kwargs)
+        stop_reason = getattr(response, "stop_reason", None)
+        if stop_reason in _EARLY_STOP_REASONS:
+            logger.warning(
+                "%s: %s stopped early (stop_reason=%s); the reply is probably cut off or empty",
+                type(self).__name__, self.model, stop_reason,
+            )
         # A response can carry several content blocks (text, thinking, ...);
         # concatenate the text of every text-type block and ignore the rest.
         return "".join(block.text for block in response.content if block.type == "text")

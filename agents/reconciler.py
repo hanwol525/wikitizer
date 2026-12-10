@@ -1833,9 +1833,13 @@ class Reconciler(BaseAgent):
         # max_tokens=4096 can truncate a large decision mid-JSON; a truncated reply
         # has no balanced top-level object, so all three retries re-truncate and
         # reconcile() falls through to "return everything UNMERGED" -- i.e. every
-        # duplicate in that type silently becomes its own page. Match the extractors'
-        # 8192 headroom. setdefault, so an explicit caller value still wins.
-        kwargs.setdefault("max_tokens", 8192)
+        # duplicate in that type silently becomes its own page. This used to match the
+        # extractors' 8192, but newer Opus models think before answering (on Opus 5.5, the
+        # RECONCILE default, thinking can't be turned off) and thinking tokens count against
+        # max_tokens, so the budget now has to cover the thinking PLUS the decision JSON --
+        # hence double. It's a ceiling, not a cost (billing is per token generated).
+        # setdefault, so an explicit caller value still wins.
+        kwargs.setdefault("max_tokens", 16384)
         super().__init__(**kwargs)
         # The declared party -> one DeclaredCharacter per PC (multi-PC: a player appears in
         # several), for the deterministic declared-merge floor (Characters only). Empty when

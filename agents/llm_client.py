@@ -41,13 +41,25 @@ DEFAULT_CHEAP_MODEL = "claude-haiku-4-5-20251001"
 # JUDGMENT work -- deciding what is the same entity, on one shot over the whole list --
 # and it's only ~9 calls/run (vs. the extractors that dominate spend), so it earns the
 # stronger model. Extraction stays "big" (Sonnet); the classifier stays "cheap" (Haiku).
-DEFAULT_RECONCILE_MODEL = "claude-opus-4-8"
+DEFAULT_RECONCILE_MODEL = "claude-opus-5-5"
 DEFAULT_MODELS = {
     "NOISE": DEFAULT_CHEAP_MODEL,
     "PROSE": DEFAULT_BIG_MODEL,
     "EXTRACT": DEFAULT_BIG_MODEL,
     "RECONCILE": DEFAULT_RECONCILE_MODEL,
 }
+
+# Claude models that still accept a custom temperature. Newer Claude models (4.7 onward,
+# including Opus 5.5) only take the default, and Opus 5.5 returns a 400 if one is sent.
+# Allowlist, not blocklist, on purpose: an unknown Claude model gets NO temperature, so a
+# future model upgrade can't fail this way. Non-Claude slugs (OpenRouter etc.) always get it.
+TEMPERATURE_OK_MODELS = frozenset({"claude-sonnet-4-6", "claude-haiku-4-5-20251001"})
+
+
+def sends_temperature(model: str) -> bool:
+    """True if a request for ``model`` should include ``temperature``."""
+    return not model.startswith("claude-") or model in TEMPERATURE_OK_MODELS
+
 
 # A model value starting with one of these routes to the OpenAI-compatible endpoint.
 _OPENAI_PREFIXES = ("openrouter:", "openai:")
