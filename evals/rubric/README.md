@@ -60,7 +60,7 @@ character (under `characters`).
 
 ## The model (adjudicator)
 
-Default judge: **Qwen3-8B via OpenRouter**, **thinking OFF**, **non-greedy** (temp `0.6`), forced
+Default judge: **Qwen3.8-flash via OpenRouter**, **thinking OFF**, **non-greedy** (temp `0.6`), forced
 JSON — the same shared `build_model_client` path as FC, with the `RUBRIC` env prefix:
 
 ```

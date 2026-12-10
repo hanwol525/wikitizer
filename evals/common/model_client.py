@@ -11,7 +11,7 @@ The client is INJECTABLE -- the adjudicator takes any object with a ``complete(s
 user) -> str`` method, so the offline tests pass a fake client and never touch the
 network or need a key (the same dependency-injection shape ``BaseAgent`` uses).
 
-Default judge: Qwen3-8B, thinking OFF, non-greedy (Qwen3 discourages greedy decoding),
+Default judge: Qwen3.8-flash, thinking OFF, non-greedy (Qwen3 discourages greedy decoding),
 ``response_format={"type": "json_object"}``. FIX #6: not every OpenRouter provider honors
 ``response_format`` -- if it's REJECTED (HTTP 400) we retry once without it (the tolerant
 parser upstream then handles a plain reply); if it's merely IGNORED the tolerant parser
@@ -20,7 +20,9 @@ already covers it.
 ``build_model_client(env, prefix="FC")`` reads ``WIKITIZER_<prefix>_MODEL`` /
 ``WIKITIZER_<prefix>_TEMPERATURE`` plus the shared ``LLM_OPENAI_*`` gateway, so each eval
 gets its own overridable judge config (FC uses the default ``"FC"`` prefix; the rubric
-passes ``"RUBRIC"``). An eval with its own judge passes ``default_model`` (GBF: pinned DeepSeek).
+passes ``"RUBRIC"``). ``default_model`` lets an eval pin its own judge when
+``WIKITIZER_<prefix>_MODEL`` is unset -- e.g. a dated slug for a drift-safe longitudinal eval;
+all three evals currently default to the shared Qwen (GBF included).
 """
 
 import logging
@@ -100,8 +102,9 @@ def build_model_client(env=None, prefix: str = "FC",
     integration tests' ``skipif`` on a missing key). The model/temperature are read from
     ``WIKITIZER_<prefix>_MODEL`` / ``WIKITIZER_<prefix>_TEMPERATURE`` so the judge is swappable
     per eval via .env (``prefix="FC"`` by default; the rubric passes ``prefix="RUBRIC"``). An eval
-    whose judge differs from the shared ``DEFAULT_MODEL`` passes its own ``default_model`` (GBF's
-    pinned DeepSeek), used when ``WIKITIZER_<prefix>_MODEL`` is unset/blank."""
+    can pass its own ``default_model`` -- used when ``WIKITIZER_<prefix>_MODEL`` is unset/blank -- to
+    pin a judge (e.g. a dated slug for a drift-safe longitudinal eval); unset, it falls back to the
+    shared ``DEFAULT_MODEL`` (all three evals currently default to that shared Qwen)."""
     env = os.environ if env is None else env
     base_url = env.get(ENV_OPENAI_BASE_URL)
     api_key = env.get(ENV_OPENAI_API_KEY)

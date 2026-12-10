@@ -48,7 +48,7 @@ Every item carries `evidence` (terse on a pass, specific — line numbers + the 
 
 ## The model (adjudicator)
 
-Default judge: **Qwen3-8B via OpenRouter**, **thinking OFF**, **non-greedy** (temp `0.6`;
+Default judge: **Qwen3.8-flash via OpenRouter**, **thinking OFF**, **non-greedy** (temp `0.6`;
 Qwen3 discourages greedy decoding), forced JSON output. It reuses the pipeline's existing
 OpenAI-compat `.env` path — set:
 
@@ -57,7 +57,7 @@ LLM_OPENAI_BASE_URL=https://openrouter.ai/api/v1
 LLM_OPENAI_API_KEY=<your OpenRouter key>
 ```
 
-and (all optional, swappable) `WIKITIZER_FC_MODEL` (default `qwen/qwen3-8b` — confirm the
+and (all optional, swappable) `WIKITIZER_FC_MODEL` (default `qwen/qwen3.8-flash` — confirm the
 exact provider slug), `WIKITIZER_FC_TEMPERATURE` (default `0.6`), `WIKITIZER_FC_VOTES`
 (default `3`, kept odd). Each candidate set is judged `--votes` times and a per-candidate
 majority is taken; a wrong-length vote is discarded, an all-malformed set fails closed, and a

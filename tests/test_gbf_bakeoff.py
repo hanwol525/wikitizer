@@ -43,11 +43,22 @@ pytestmark = [
     pytest.mark.skipif(not (_GOLD.exists() and _RANKS.exists()), reason="gold or ranks not present"),
 ]
 
-# The candidates to compare. The pinned DeepSeek is the intended default; Qwen is the shared default
-# baseline. Add "deepseek/deepseek-v4.1-flash" here to include the cheaper DeepSeek.
-_CANDIDATES = ["qwen/qwen3-8b", "deepseek/deepseek-v4-pro-0813"]
-_VOTES = int(os.environ.get("WIKITIZER_GBF_VOTES", "3"))
+# The candidates to compare. Qwen (qwen/qwen3.8-flash) is the intended default (replacing the
+# deprecated qwen3-8b); the pinned DeepSeek is the optional drift-safe alternative for a longitudinal
+# eval. Add "qwen/qwen3-8b" here for a one-time old-vs-new comparison before it sunsets.
+_CANDIDATES = ["qwen/qwen3.8-flash", "deepseek/deepseek-v4-pro-0813"]
+# Default to the PRODUCTION vote count (DEFAULT_GBF_VOTES=5), not 3: the bake-off should judge each
+# candidate under the same self-consistency the real eval runs, and the extra votes give the fold a
+# stable strict majority on the one borderline entry (contradictions.md kriggy, at the 8B judge's
+# ceiling) instead of the ~1-in-5 flake it shows at votes=3.
+_VOTES = int(os.environ.get("WIKITIZER_GBF_VOTES", "5"))
 _MAX_WORKERS = int(os.environ.get("WIKITIZER_GBF_MAX_WORKERS", "6"))
+
+# Precision floor for the intended-default judge (_CANDIDATES[0]): the most FALSE contradictions it may
+# hallucinate on faithful entries. Tolerate one -- qwen3.8-flash's single residual borderline entry
+# (contradictions.md kriggy) can still flip on a rare vote split -- but the regression this guards
+# against, the pre-prompt-fix state, hallucinated FOUR. 0 at votes=5 is the norm; >1 is a real regression.
+_DEFAULT_FALSE_FAIL_TOLERANCE = 1
 
 
 def _client(model):
@@ -143,11 +154,30 @@ def _contradiction_recall(graded, expected):
     return hit, tot, missed
 
 
+def _false_fails(graded, expected):
+    """Return (count, list): FALSE contradictions -- entries the label calls faithful (pass/partial ->
+    'ok') that the judge marked 'fail'. This is the PRECISION axis both the >=0.5 fail-aware floor and
+    the recall floor miss: a judge can catch every real contradiction yet still hallucinate them on
+    faithful entries (the pre-fix qwen3.8-flash did this 4x on the alias-dense PC). Mirrors
+    ``_contradiction_recall``'s shape so it stays additive -- ``_agreement``'s signature is untouched."""
+    n = 0
+    bad = []
+    for variant, spec in expected.items():
+        got = graded[variant]
+        for slug, exp in (spec.get("faithfulness") or {}).items():
+            got_status = got.get(f"gbf.faithfulness.{slug}")
+            if _faith_class(exp) == "ok" and _faith_class(got_status) == "fail":
+                n += 1
+                bad.append(f"{variant} faithfulness.{slug}: labeled {exp} but judged {got_status}")
+    return n, bad
+
+
 def test_bakeoff_reports_agreement_and_ordering_is_deterministic(capsys):
     expected = _expected()
     best_faith = 0.0
     best_recall = 0                                            # max contradictions caught by any candidate
     recall_total = 0
+    default_false_fails = None                                 # the intended-default judge's precision
     ran_any = False
     with capsys.disabled():
         print("\n=== GBF bake-off (votes=%d) ===" % _VOTES)
@@ -165,9 +195,12 @@ def test_bakeoff_reports_agreement_and_ordering_is_deterministic(capsys):
             c_hit, c_tot, c_missed = _contradiction_recall(graded, expected)
             recall_total = c_tot                              # constant across candidates (same fixtures)
             best_recall = max(best_recall, c_hit)
+            ff_count, _ff = _false_fails(graded, expected)        # precision: hallucinated contradictions
+            if model == _CANDIDATES[0]:                           # the intended default
+                default_false_fails = ff_count
             print(f"  {model}: ordering {o_hit}/{o_tot}, faithfulness (fail-aware) {f_hit}/{f_tot} "
                   f"({faith_frac:.0%}); strict 3-way {s_hit}/{s_tot} ({strict_frac:.0%}); "
-                  f"contradiction recall {c_hit}/{c_tot}")
+                  f"contradiction recall {c_hit}/{c_tot}; false-fails {ff_count}")
             for m in misses:
                 print(f"      - MISS {m}")
             for cm in c_missed:
@@ -189,3 +222,11 @@ def test_bakeoff_reports_agreement_and_ordering_is_deterministic(capsys):
     if recall_total:
         assert best_recall == recall_total, (
             f"best candidate caught only {best_recall}/{recall_total} labeled contradictions")
+    # Precision floor on the SHIPPING default (_CANDIDATES[0]): the fail-aware >=0.5 and best-recall
+    # floors are BOTH satisfiable by a judge that hallucinates contradictions on faithful entries (the
+    # pre-prompt-fix qwen3.8-flash cleared both while false-failing the alias-dense PC 4x). So gate the
+    # default's false-contradiction count directly -- catching a precision regression that ships green.
+    if default_false_fails is not None:
+        assert default_false_fails <= _DEFAULT_FALSE_FAIL_TOLERANCE, (
+            f"default judge {_CANDIDATES[0]} hallucinated {default_false_fails} contradiction(s) on "
+            f"faithful entries (tolerance {_DEFAULT_FALSE_FAIL_TOLERANCE}) -- a precision regression")
