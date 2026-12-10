@@ -1,4 +1,4 @@
-"""Live end-to-end GBF test against the real judge (pinned DeepSeek by default, or WIKITIZER_GBF_MODEL, via OpenRouter). Opt-in only:
+"""Live end-to-end GBF test against the real judge (Qwen by default, or WIKITIZER_GBF_MODEL, via OpenRouter). Opt-in only:
 ``pytest -m integration -k gbf``. Skips when LLM_OPENAI_* is absent or the gitignored gold / ranks
 are missing. Assertions are loose because LLM output isn't deterministic.
 """

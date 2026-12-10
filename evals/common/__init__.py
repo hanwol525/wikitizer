@@ -16,10 +16,10 @@ standalone.
 # Envelope shape version (NOT the criteria). Bump only when the JSON structure changes.
 SCHEMA_VERSION = "1.0"
 
-# The default model adjudicator: Qwen3-8B over OpenRouter. Everything here is a
-# *default* -- each is overridable via the matching env var (see
-# ``model_client.build_model_client``), so the judge is swappable without touching code.
-DEFAULT_MODEL = "qwen/qwen3-8b"      # env WIKITIZER_<PREFIX>_MODEL
+# The default model adjudicator: Qwen3.8-flash over OpenRouter (a newer Qwen replacing the
+# deprecated qwen/qwen3-8b). Everything here is a *default* -- each is overridable via the matching
+# env var (see ``model_client.build_model_client``), so the judge is swappable without touching code.
+DEFAULT_MODEL = "qwen/qwen3.8-flash"  # env WIKITIZER_<PREFIX>_MODEL
 DEFAULT_PROVIDER = "openrouter"      # serving route, recorded in the ModelGrader
 DEFAULT_TEMPERATURE = 0.6            # env WIKITIZER_<PREFIX>_TEMPERATURE (non-greedy; Qwen3 discourages greedy)
 DEFAULT_VOTES = 3                    # odd, so a per-candidate majority never ties

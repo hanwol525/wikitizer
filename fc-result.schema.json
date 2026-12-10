@@ -130,7 +130,7 @@
       "required": ["engine", "name", "provider", "temperature", "thinking", "votes"],
       "properties": {
         "engine": { "const": "model" },
-        "name": { "type": "string", "description": "Model id as the provider names it.", "examples": ["qwen/qwen3-8b"] },
+        "name": { "type": "string", "description": "Model id as the provider names it.", "examples": ["qwen/qwen3.8-flash"] },
         "provider": { "type": "string", "description": "Serving provider / route.", "examples": ["openrouter"] },
         "endpoint": { "type": "string", "description": "Optional. Pinned provider or base_url, for reproducibility." },
         "temperature": { "type": "number", "description": "Low, but NOT greedy for Qwen3 (its card discourages greedy decoding). ~0.6-0.7.", "examples": [0.6] },

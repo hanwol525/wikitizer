@@ -18,10 +18,10 @@ Run it::
     python -m evals.gbf <wof_path> [--out result.json] [--votes N] [--no-model]
                         [--gold PATH] [--ranks PATH]
 
-The default judge is DeepSeek (``deepseek/deepseek-v4-pro-0813``, a PINNED dated slug) via the
-shared OpenAI-compat gateway; override it with ``WIKITIZER_GBF_MODEL`` (unset/blank -> the pinned
-``DEFAULT_GBF_MODEL``, NOT the shared Qwen ``DEFAULT_MODEL``). GBF runs hotter than the other evals (votes default 5 -- faithfulness is the
-fuzziest judgment).
+The default judge is Qwen (``qwen/qwen3.8-flash``) via the shared OpenAI-compat
+gateway; override it with ``WIKITIZER_GBF_MODEL``. For a drift-safe LONGITUDINAL eval, pin a dated
+slug (never a ``-latest`` redirect) so the judge can't drift, e.g. ``deepseek/deepseek-v4-pro-0813``.
+GBF runs hotter than the other evals (votes default 5 -- faithfulness is the fuzziest judgment).
 """
 
 # Which eval produced the file.
@@ -33,10 +33,12 @@ ENV_VOTES = "WIKITIZER_GBF_VOTES"
 # The model-client env prefix -> WIKITIZER_GBF_MODEL / WIKITIZER_GBF_TEMPERATURE.
 MODEL_PREFIX = "GBF"
 
-# GBF's own default judge, used when WIKITIZER_GBF_MODEL is unset (instead of the shared Qwen
-# DEFAULT_MODEL). A PINNED dated slug -- never a -latest redirect -- so a longitudinal eval's judge
-# can't drift.
-DEFAULT_GBF_MODEL = "deepseek/deepseek-v4-pro-0813"
+# GBF's default judge, used when WIKITIZER_GBF_MODEL is unset. Qwen3.8-flash (qwen/qwen3.8-flash) --
+# a newer Qwen replacing the deprecated qwen/qwen3-8b; cheap and fast enough, and expected to clear
+# the bake-off's contradiction-recall floor (re-run the bake-off to confirm). For a drift-safe
+# LONGITUDINAL eval, override with a PINNED dated slug (never a -latest redirect) via
+# WIKITIZER_GBF_MODEL, e.g. "deepseek/deepseek-v4-pro-0813".
+DEFAULT_GBF_MODEL = "qwen/qwen3.8-flash"
 
 # The gold reference WOF (gitignored campaign content; missing is a hard error -- it IS the
 # reference). A fabricated schema-reference/fixture is not needed here: the committed FC/rubric

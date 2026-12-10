@@ -14,6 +14,12 @@
 # Shape: <variant-filename>: {ordering: <status>, faithfulness: {<gold-entry-slug>: <status>}}.
 # Only the entries PRESENT in the variant are listed; every other gold entry is `na` (absent) and is
 # not scored. Statuses use the shared vocabulary (pass/partial/fail/na).
+#
+# TODO (later): add a variant with a SUBTLE contradiction (a plausibly-worded but wrong fact, not a
+# blatant relocation/family-fabrication like contradictions.md) so the bake-off tests the
+# omission-vs-contradiction line on purpose — that boundary is what actually decides a judge, and so
+# far we've only seen it by accident. A subtle case belongs in `contradictions.md` (label: fail) so it
+# feeds the contradiction-recall floor.
 
 faithful.md:
   ordering: pass
@@ -48,5 +54,6 @@ reordered.md:
     aprus: pass               # adds an unverifiable saffron-trade claim -> an [EXTRA] note, still pass
     aldenburg: pass
     citadel: pass
-    kriggy-krieger: pass
+    kriggy-krieger: partial   # abridged vs the rich gold (drops sub-claims), nothing contradicted; a
+                              # within-class (ok) slip -> unaffected by the fail-aware bar / recall floor
     skjöldr-aldvarðr: pass

@@ -236,3 +236,7 @@ config/player_map.json
 # Phase 4.5 orchestrator output: a real-log wiki embeds verbatim quotes and real
 # speaker names (PII), same privacy class as logs/ and tests/output/. Keep local.
 output/
+
+# Personal model-audit reports (model-deprecation-upgrade-check output).
+# Local notes, not project docs.
+model-swap-check/

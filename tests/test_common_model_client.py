@@ -39,7 +39,7 @@ def test_build_reads_env_defaults_and_overrides():
     c = build_model_client({"LLM_OPENAI_BASE_URL": "https://x/api/v1",
                             "LLM_OPENAI_API_KEY": "k"})
     assert c is not None
-    assert c.model == "qwen/qwen3-8b" and c.temperature == 0.6 and c.thinking is False
+    assert c.model == "qwen/qwen3.8-flash" and c.temperature == 0.6 and c.thinking is False
     c2 = build_model_client({"LLM_OPENAI_BASE_URL": "https://x/api/v1",
                              "LLM_OPENAI_API_KEY": "k",
                              "WIKITIZER_FC_MODEL": "meta/other", "WIKITIZER_FC_TEMPERATURE": "0.3"})

@@ -1,4 +1,4 @@
-"""Live FC adjudicator test against the real judge (default Qwen3-8B via OpenRouter).
+"""Live FC adjudicator test against the real judge (default Qwen3.8-flash via OpenRouter).
 
 Opt-in only: marked ``integration`` (deselected by plain ``pytest`` via pytest.ini) and
 ``skipif``-ed when the OpenAI-compat credentials are absent. Assertions are deliberately loose

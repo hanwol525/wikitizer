@@ -139,7 +139,7 @@
       "required": ["engine", "name", "provider", "temperature", "thinking", "votes"],
       "properties": {
         "engine": { "const": "model" },
-        "name": { "type": "string", "examples": ["qwen/qwen3-8b"] },
+        "name": { "type": "string", "examples": ["qwen/qwen3.8-flash"] },
         "provider": { "type": "string", "examples": ["openrouter"] },
         "endpoint": { "type": "string", "description": "Optional. Pinned provider or base_url." },
         "temperature": { "type": "number", "examples": [0.6] },

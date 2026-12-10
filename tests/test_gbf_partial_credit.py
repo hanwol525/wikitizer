@@ -12,7 +12,7 @@ from evals.gbf.scoring import build_gbf_summary
 
 # The bake-off helpers are pure functions; importing them here exercises the fail-aware metric offline
 # (importing the module has no side effects -- its integration marker only gates its OWN tests).
-from tests.test_gbf_bakeoff import _agreement, _contradiction_recall, _faith_class
+from tests.test_gbf_bakeoff import _agreement, _contradiction_recall, _faith_class, _false_fails
 
 
 def _it(cid, status):
@@ -133,3 +133,32 @@ def test_contradiction_recall_zero_when_no_fail_labels():
     expected = {"v.md": {"faithfulness": {"a": "pass", "b": "partial"}}}
     graded = {"v.md": {"gbf.faithfulness.a": "pass", "gbf.faithfulness.b": "partial"}}
     assert _contradiction_recall(graded, expected) == (0, 0, [])
+
+
+# --- precision: false contradictions (the floor that guards the shipping default) ------------------ #
+
+def test_false_fails_counts_only_hallucinated_contradictions():
+    # A 'fail' on a faithful-labeled entry (pass OR partial -> 'ok') is a false-fail; a real
+    # contradiction caught (fail -> fail) is NOT, and a missed one (fail -> pass) is a recall miss on a
+    # different axis, not a precision one.
+    expected = {"v.md": {"faithfulness": {"a": "pass", "b": "partial", "c": "fail", "d": "fail"}}}
+    graded = {"v.md": {"gbf.faithfulness.a": "fail",     # hallucinated on a pass    -> false-fail
+                       "gbf.faithfulness.b": "fail",     # hallucinated on a partial -> false-fail
+                       "gbf.faithfulness.c": "fail",     # real contradiction caught -> not a false-fail
+                       "gbf.faithfulness.d": "pass"}}     # missed contradiction (recall) -> not a false-fail
+    n, bad = _false_fails(graded, expected)
+    assert n == 2 and len(bad) == 2 and all("labeled" in b for b in bad)
+
+
+def test_false_fails_ignores_na_skipped_and_missing():
+    # Only an explicit 'fail' on a faithful-labeled entry counts; na/skipped/absent are not false-fails.
+    expected = {"v.md": {"faithfulness": {"a": "pass", "b": "pass", "c": "pass"}}}
+    graded = {"v.md": {"gbf.faithfulness.a": "na", "gbf.faithfulness.b": "skipped"}}   # 'c' absent
+    assert _false_fails(graded, expected) == (0, [])
+
+
+def test_false_fails_zero_when_clean():
+    expected = {"v.md": {"faithfulness": {"a": "pass", "b": "partial", "c": "fail"}}}
+    graded = {"v.md": {"gbf.faithfulness.a": "pass", "gbf.faithfulness.b": "partial",
+                       "gbf.faithfulness.c": "fail"}}
+    assert _false_fails(graded, expected) == (0, [])
