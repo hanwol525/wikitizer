@@ -156,8 +156,7 @@ def test_reconcile_default_is_opus_5_5():
 
 # --- BaseAgent end to end through the wrapper ------------------------------- #
 def test_base_agent_over_compat_client_still_sends_temperature(caplog):
-    # The wrapper's create() REQUIRES temperature, so a non-Claude slug must still get
-    # it; and the wrapper's response has no stop_reason, which must neither crash
+    # A non-Claude slug must still get temperature through the wrapper; and the wrapper's response has no stop_reason, which must neither crash
     # call_claude nor trigger its early-stop warning.
     inner = FakeOpenAI("the answer")
     agent = BaseAgent(client=AnthropicCompatClient(inner), model="z-ai/glm-5.2", temperature=0.2)
@@ -165,3 +164,21 @@ def test_base_agent_over_compat_client_still_sends_temperature(caplog):
         assert agent.call_claude("SYS PROMPT", "hello there") == "the answer"
     assert inner.chat.completions.calls[0]["temperature"] == 0.2
     assert [r for r in caplog.records if r.name == "agents.base"] == []
+
+
+def test_base_agent_over_compat_client_omits_temperature_for_claude_models():
+    # BaseAgent leaves temperature out for a claude-* model sends_temperature rejects
+    # (e.g. openai:claude-opus-5-5 on a gateway that takes bare Claude names). The
+    # wrapper must accept that and send no temperature key, not raise TypeError.
+    inner = FakeOpenAI("the answer")
+    agent = BaseAgent(client=AnthropicCompatClient(inner), model="claude-opus-5-5")
+    assert agent.call_claude("SYS PROMPT", "hello there") == "the answer"
+    assert "temperature" not in inner.chat.completions.calls[0]
+
+
+def test_compat_create_without_temperature_omits_it():
+    inner = FakeOpenAI()
+    client = AnthropicCompatClient(inner)
+    client.messages.create(model="z-ai/glm-5.2", max_tokens=10,
+                           system=ANTHROPIC_SYSTEM, messages=USER)
+    assert "temperature" not in inner.chat.completions.calls[0]

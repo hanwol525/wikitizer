@@ -237,7 +237,9 @@ class _Messages:
         # None -> the request is byte-identical to before this knob existed.
         self._extra_body = extra_body
 
-    def create(self, *, model, max_tokens, temperature, system, messages):
+    def create(self, *, model, max_tokens, system, messages, temperature=None):
+        # temperature is optional: BaseAgent omits it for models that reject it (see
+        # sends_temperature), and then it must be left out of the request too.
         # Anthropic system-block-list -> one OpenAI system message; user turns pass through
         # (the {"role","content"} shape is already OpenAI-compatible).
         oai_messages = []
@@ -247,8 +249,9 @@ class _Messages:
         for m in messages:
             oai_messages.append({"role": m["role"], "content": m["content"]})
         # stream=True: see the module docstring (the read timeout becomes a stall detector).
-        kwargs = dict(model=model, max_tokens=max_tokens, temperature=temperature,
-                      messages=oai_messages, stream=True)
+        kwargs = dict(model=model, max_tokens=max_tokens, messages=oai_messages, stream=True)
+        if temperature is not None:
+            kwargs["temperature"] = temperature
         if self._extra_body:                       # only when set, so the None path is unchanged
             kwargs["extra_body"] = self._extra_body
         stream = self._openai.chat.completions.create(**kwargs)
@@ -271,6 +274,8 @@ class AnthropicCompatClient:
 
     def __init__(self, openai_client, extra_body=None):
         self.messages = _Messages(openai_client, extra_body)
+        # Folded into BaseAgent's dev-cache key; build_llm_client stamps provider|setting.
+        self.cache_tag = ""
 
 
 class _StreamingAnthropicMessages:
@@ -304,6 +309,8 @@ class StreamingAnthropicClient:
     def __init__(self, client, request_options=None):
         self._client = client
         self.messages = _StreamingAnthropicMessages(client, request_options)
+        # Folded into BaseAgent's dev-cache key; build_llm_client stamps provider|setting.
+        self.cache_tag = ""
 
     def __getattr__(self, name):
         if name == "_client":            # not set yet (e.g. mid-copy): don't recurse
@@ -436,6 +443,13 @@ def _request_timeout():
     return httpx.Timeout(read, connect=10.0)
 
 
+def _cache_tag(provider, setting):
+    """The provider + thinking setting a client sends, for BaseAgent's dev-cache key: the
+    setting changes the request body (extra_body / output_config) without changing the model
+    name, so without this a --cache re-run with a different setting would replay old replies."""
+    return f"{provider}|{(setting or '').strip().lower()}"
+
+
 def build_llm_client(provider, role=None):
     """Build a real client for a provider, carrying ``role``'s thinking setting (see
     :func:`_reasoning_setting`; no role -> the global setting, as before). SDKs are imported
@@ -444,9 +458,11 @@ def build_llm_client(provider, role=None):
     setting = _reasoning_setting(role, provider)
     if provider == "anthropic":
         import anthropic
-        return StreamingAnthropicClient(
+        client = StreamingAnthropicClient(
             anthropic.Anthropic(max_retries=3, timeout=_request_timeout()),
             request_options=_anthropic_request_options(setting))
+        client.cache_tag = _cache_tag(provider, setting)
+        return client
     if provider == "openai":
         import openai
         base_url = os.environ.get("LLM_OPENAI_BASE_URL")
@@ -456,11 +472,13 @@ def build_llm_client(provider, role=None):
                 "An agent is routed to an OpenAI-compatible model (openrouter:/openai: prefix) "
                 "but LLM_OPENAI_BASE_URL is not set. Add it (and LLM_OPENAI_API_KEY) to .env."
             )
-        return AnthropicCompatClient(
+        client = AnthropicCompatClient(
             openai.OpenAI(base_url=base_url, api_key=api_key, max_retries=3,
                           timeout=_request_timeout()),
             extra_body=_reasoning_extra_body(setting),
         )
+        client.cache_tag = _cache_tag(provider, setting)
+        return client
     raise ValueError(f"Unknown LLM provider: {provider!r}")
 
 

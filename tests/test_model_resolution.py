@@ -86,3 +86,18 @@ def test_openai_without_base_url_raises():
 def test_unknown_provider_raises():
     with pytest.raises(ValueError):
         build_llm_client("bananas")
+
+
+# --- cache_tag: provider + thinking setting for the dev-cache key ----------- #
+def test_build_llm_client_stamps_provider_and_setting_cache_tag(monkeypatch):
+    pytest.importorskip("openai")
+    monkeypatch.setenv("LLM_OPENAI_BASE_URL", "http://localhost:1/v1")
+    monkeypatch.setenv("LLM_OPENAI_API_KEY", "x")
+    monkeypatch.setenv("WIKITIZER_EXTRACT_REASONING", "off")
+    off = build_llm_client("openai", role="EXTRACT")
+    monkeypatch.setenv("WIKITIZER_EXTRACT_REASONING", "High")
+    high = build_llm_client("openai", role="EXTRACT")
+    assert off.cache_tag == "openai|off"
+    assert high.cache_tag == "openai|high"
+    anth = build_llm_client("anthropic", role="EXTRACT")
+    assert anth.cache_tag == "anthropic|high"

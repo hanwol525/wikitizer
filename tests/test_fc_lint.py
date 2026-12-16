@@ -310,6 +310,10 @@ A body.[^1]
     no_suffix = (clash.replace('id="citadel"', 'id="the-citadel"')
                       .replace('id="citadel-2"', 'id="citadel"'))
     assert st(no_suffix, L.check_slugs_disambiguation) in ("fail", "partial")
+    # Distinct and -N suffixed, but not slugs of the clashing name at all.
+    wrong_stem = (clash.replace('id="citadel"', 'id="foo-2"')
+                       .replace('id="citadel-2"', 'id="bar-3"'))
+    assert st(wrong_stem, L.check_slugs_disambiguation) in ("fail", "partial")
 
 
 # --- cross-links ------------------------------------------------------------ #

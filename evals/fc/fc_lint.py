@@ -411,13 +411,17 @@ def check_slugs_disambiguation(p: ParsedWOF) -> FCItem:
     offenders = []
     for base, members in clashes.items():
         anchors = [e.anchor_id for _, e in members]
-        # OK when the anchors are all distinct and every one but (at most) the first carries a
-        # -N suffix. What the stem says is substance (out of scope) -- in particular a kept
-        # leading article ("the-citadel" / "the-citadel-2") is as valid as a dropped one; the
-        # golden itself does both.
+        # OK when the anchors are all distinct, every one is the clashing name's slug (with or
+        # without a kept leading article, optionally -N suffixed), and every one but (at most)
+        # the first carries a -N suffix. A kept article ("the-citadel" / "the-citadel-2") is as
+        # valid as a dropped one -- the golden itself does both. The stem is checked for the
+        # GROUP, not per entry: an entry named "Citadel" may legitimately be anchored
+        # "the-citadel" when its sibling is "The Citadel".
         distinct = len(set(anchors)) == len(anchors)
+        stem = re.compile(r"(?:the-)?" + re.escape(base) + r"(?:-\d+)?")
+        stems_ok = all(stem.fullmatch(a) for a in anchors)
         unsuffixed = [a for a in anchors if not _DISAMBIG_SUFFIX.search(a)]
-        if not (distinct and len(unsuffixed) <= 1):
+        if not (distinct and stems_ok and len(unsuffixed) <= 1):
             offenders.append((base, members))
     st = status_from_counts(len(clashes), len(offenders))
     if not offenders:

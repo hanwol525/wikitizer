@@ -303,7 +303,13 @@ class BaseAgent:
     def _cache_key(self, system_prompt: str, user_message: str) -> str:
         h = hashlib.sha256()
         # NUL separators so different field boundaries can't collide.
-        for part in (self.model, str(self.temperature), str(self.max_tokens), system_prompt, user_message):
+        # cache_tag (provider|thinking setting, stamped by build_llm_client) is part of the
+        # request too; a client without one (a test fake) contributes "".
+        cache_tag = getattr(self.client, "cache_tag", "")
+        if not isinstance(cache_tag, str):
+            cache_tag = ""
+        for part in (self.model, str(self.temperature), str(self.max_tokens), cache_tag,
+                     system_prompt, user_message):
             h.update(part.encode("utf-8"))
             h.update(b"\x00")
         return h.hexdigest()

@@ -421,6 +421,28 @@ def test_cache_distinguishes_different_prompts(tmp_path):
     assert client.call_count == 2
 
 
+def test_cache_key_includes_client_cache_tag(tmp_path):
+    # Same model/prompt but a different provider|thinking setting (stamped on the client
+    # by build_llm_client) changes the request body, so it must not share a cache entry.
+    a, b = FakeClient(['{"a": 1}']), FakeClient(['{"b": 2}'])
+    a.cache_tag, b.cache_tag = "openai|off", "openai|high"
+    cache_dir = str(tmp_path / ".llm_cache")
+    agent_a = BaseAgent(client=a, cache=True, cache_dir=cache_dir)
+    agent_b = BaseAgent(client=b, cache=True, cache_dir=cache_dir)
+    assert agent_a._cache_key("sys", "usr") != agent_b._cache_key("sys", "usr")
+    assert agent_a.call_claude_json("sys", "usr") == {"a": 1}
+    assert agent_b.call_claude_json("sys", "usr") == {"b": 2}   # not replayed from a's entry
+    assert b.call_count == 1
+
+
+def test_cache_key_unchanged_for_client_without_cache_tag(tmp_path):
+    # A client with no cache_tag (test fakes) behaves like an empty tag.
+    plain, tagged = FakeClient(['{}']), FakeClient(['{}'])
+    tagged.cache_tag = ""
+    assert (BaseAgent(client=plain)._cache_key("s", "u")
+            == BaseAgent(client=tagged)._cache_key("s", "u"))
+
+
 def test_cache_off_by_default(tmp_path):
     # Default agent (no cache flag) hits the client every time.
     client = FakeClient(['{"x": 1}'])
