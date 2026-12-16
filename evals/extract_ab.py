@@ -34,6 +34,7 @@ import os
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
+from typing import Optional
 
 # Make the harness runnable both as `python -m evals.extract_ab` and as
 # `python evals/extract_ab.py` by ensuring the repo root (which holds
@@ -66,9 +67,10 @@ CROSSLINK_WORDS_PATH = "config/crosslink_words.json"
 DEFAULT_SPEAKER_MAP_PATH = "config/speaker_map.json"
 DEFAULT_PLAYER_MAP_PATH = "config/player_map.json"
 
-# The two env vars the run mutates per model; snapshotted and restored so the
+# The env vars the run mutates per model; snapshotted and restored so the
 # process is left as it was found (matters if the harness is ever imported).
-_MUTATED_ENV = ("WIKITIZER_EXTRACT_MODEL", "WIKITIZER_OPENAI_REASONING")
+_MUTATED_ENV = ("WIKITIZER_EXTRACT_MODEL", "WIKITIZER_EXTRACT_REASONING",
+                "WIKITIZER_OPENAI_REASONING")
 
 logger = logging.getLogger("evals.extract_ab")
 
@@ -77,6 +79,17 @@ def _is_openai_spec(spec: str) -> bool:
     """True for a spec routed to the OpenAI-compat endpoint (OpenRouter/GLM/etc.).
     Mirrors `_OPENAI_PREFIXES` in agents/llm_client.py."""
     return spec.startswith(("openrouter:", "openai:"))
+
+
+def _extract_reasoning_for(spec: str, setting) -> Optional[str]:
+    """The WIKITIZER_EXTRACT_REASONING value for one run, or None to leave it unset: the
+    run's own --*-reasoning flag when given; else 'off' for an OpenAI-compat spec (the
+    harness's original behavior); else None, the Claude model's default."""
+    if setting:
+        return setting
+    if _is_openai_spec(spec):
+        return "off"
+    return None
 
 
 def _require_openai_env(specs) -> None:
@@ -169,6 +182,15 @@ def parse_args(argv=None):
         "--baseline", default="claude-sonnet-4-6", metavar="SPEC",
         help="Model spec for the trusted baseline EXTRACT run (default: %(default)s).",
     )
+    for side in ("baseline", "candidate"):
+        parser.add_argument(
+            f"--{side}-reasoning", default=None, metavar="SETTING",
+            help=f"Thinking setting for the {side} run (WIKITIZER_EXTRACT_REASONING: off, "
+                 "default, low|medium|high|xhigh|max, or a JSON object). Unset: 'off' for an "
+                 "openrouter:/openai: spec, the model's default for a Claude spec. A model whose "
+                 "reasoning is mandatory (e.g. amazon/ergo-1.0) needs 'default' or an effort "
+                 "level -- it rejects 'off' with a 400.",
+        )
     parser.add_argument(
         "--speaker-map", default=DEFAULT_SPEAKER_MAP_PATH, metavar="PATH",
         help="Path to the speaker map JSON (default: %(default)s).",
@@ -255,15 +277,19 @@ def run(args) -> str:
             # resolve("EXTRACT") builds the right client.
             os.environ["WIKITIZER_EXTRACT_MODEL"] = spec
             # Credentials were validated up front by _require_openai_env; here we
-            # only pick the reasoning mode. For an OpenAI-compat candidate, turn
-            # reasoning OFF (V4/GLM non-thinking mode -- we want extraction, not
-            # deliberation); it's captured at client-build time inside _build_agents.
-            if _is_openai_spec(spec):
-                os.environ["WIKITIZER_OPENAI_REASONING"] = "off"
+            # only pick the thinking setting, per run, through the per-role variable
+            # (it wins over the global one and over whatever .env set for EXTRACT).
+            # Unset flag: an OpenAI-compat spec runs with reasoning OFF (the old
+            # behavior), a Claude spec with the model's default. It's captured at
+            # client-build time inside _build_agents.
+            reasoning = _extract_reasoning_for(spec, getattr(args, f"{label}_reasoning", None))
+            if reasoning:
+                os.environ["WIKITIZER_EXTRACT_REASONING"] = reasoning
             else:
-                os.environ.pop("WIKITIZER_OPENAI_REASONING", None)
+                os.environ.pop("WIKITIZER_EXTRACT_REASONING", None)
 
-            logger.info("=== %s run: WIKITIZER_EXTRACT_MODEL=%s ===", label, spec)
+            logger.info("=== %s run: WIKITIZER_EXTRACT_MODEL=%s, reasoning=%s ===", label,
+                        spec, os.environ.get("WIKITIZER_EXTRACT_REASONING", "model default"))
             orch = Orchestrator(cache=True)   # fresh resolver -> clean provider cache
             _nf, extractors, _rec, _prose = orch._build_agents(config)
 

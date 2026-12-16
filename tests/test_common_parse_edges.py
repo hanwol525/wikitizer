@@ -109,7 +109,7 @@ def test_bullet_name_fallback_without_bold():
     p = parse_wof(text)
     hist = [s for s in p.sections if s.title == "History"][0]
     ev = [e for e in hist.entries if e.is_bullet][0]
-    # No **bold**, so anchor_id stays None (flagged by anchor-bold) but a name is still recovered.
+    # No **bold**, so anchor_id stays None (anchor-bold flags the missing bold) but a name is still recovered.
     assert ev.anchor_id is None
     assert "Event without bold" in ev.name
 

@@ -145,8 +145,8 @@ class ParsedWOF:
     h1_count: int
     subtitle: Optional[Tuple[int, str]]
     title_level: int                # 1 if a title exists, else 0
-    section_level: int              # S
-    entry_level: int                # S + 1
+    section_level: int              # S: shallowest heading below the title (or overall, untitled)
+    entry_level: int                # next heading level below S (S + 1 when nothing is deeper)
     headings: List[Heading]
     sections: List[Section]
     footnotes_section: Optional[Section]
@@ -171,8 +171,8 @@ def _bullet_name(text: str) -> Tuple[Optional[str], str, str]:
     """For a bullet's content, return (anchor_id, visible_name, trailing_body).
 
     The list-entry shape is "<a id=...>**Name** rest"; if it doesn't match we fall back to
-    a best-effort name (bold text if any, else the raw text) with anchor None so the
-    anchor-bold check can flag it."""
+    a best-effort name (bold text if any, else the raw text) with anchor None (an anchorless
+    "**Name** rest" bullet is legitimate; the anchor-bold check judges the raw line's shape)."""
     m = _BULLET_ANCHOR_BOLD.match(text)
     if m:
         return m.group(1), m.group(2).strip(), m.group(3).strip()
@@ -420,11 +420,16 @@ def parse_wof(text: str) -> ParsedWOF:
 
     opens_with_title, title = _detect_title(lines, code_mask, headings)
     title_level = 1 if opens_with_title else 0
+    # Section/entry depths are READ FROM THE DOCUMENT, not assumed to be "one below": a titled
+    # doc whose sections sit at ``###`` (with entries at ``####``) is consistently formatted, so
+    # sections are the shallowest heading under the title and entries the next level down.
     if opens_with_title:
-        section_level = 2
+        section_level = min((h.level for h in headings
+                             if h.lineno > title.lineno and h.level > 1), default=2)
     else:
         section_level = min((h.level for h in headings), default=1)
-    entry_level = section_level + 1
+    entry_level = min((h.level for h in headings if h.level > section_level),
+                      default=section_level + 1)
 
     subtitle = _find_subtitle(lines, code_mask, title)
     sections = _build_sections(lines, code_mask, headings, section_level, entry_level)

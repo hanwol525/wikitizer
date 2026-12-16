@@ -21,6 +21,7 @@ from agents.llm_client import (
     _flatten_system,
     sends_temperature,
 )
+from tests.fixtures.openai_stream import as_stream
 
 
 # --- fake OpenAI inner client ---------------------------------------------- #
@@ -46,7 +47,7 @@ class _Completions:
 
     def create(self, **kwargs):
         self.calls.append(kwargs)
-        return _Completion(self._content)
+        return as_stream(_Completion(self._content))   # the adapter streams
 
 
 class _Chat:

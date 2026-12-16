@@ -42,8 +42,8 @@ class _Judge(BaseAdjudicator):
     irrelevant to the voting machinery under test."""
 
     def judge(self, cid, candidates, allowed, bad_label, offender_label):
-        user = "Items:\n" + "\n".join(str(c) for c in candidates)
-        return self._judge(cid, "system", user, candidates, allowed, bad_label, offender_label)
+        rows = [str(c) for c in candidates]
+        return self._judge(cid, "system", rows, candidates, allowed, bad_label, offender_label)
 
 
 # Two representative label vocabularies (mirroring FC's tbd / grouping checks).
@@ -78,6 +78,54 @@ def test_split_vote_is_decided_by_majority_and_flagged(caplog):
     assert item.status == Status.PASS
     assert "[REVIEW]" in item.evidence.detail
     assert any("[REVIEW]" in r.getMessage() for r in caplog.records)
+
+
+class SizedFake(FakeModelClient):
+    """Answers every call with one label per numbered item in the prompt -- sized to the batch."""
+
+    def __init__(self, label_for=lambda user, i: "ok"):
+        super().__init__([])
+        self.label_for = label_for
+
+    def complete(self, system, user):
+        self.calls.append((system, user))
+        n = sum(1 for line in user.splitlines() if line[:1].isdigit())
+        return verdicts(*[self.label_for(user, i) for i in range(n)])
+
+
+def test_large_candidate_sets_are_judged_in_numbered_batches():
+    # 45 candidates at batch_size 20 -> 3 batches (20/20/5), each voted `votes` times and each
+    # numbered from 1, so the judge never has to count out 45 verdicts in one reply.
+    cands = [{"name": f"E{i}", "body": "x", "lineno": i + 1} for i in range(45)]
+    fake = SizedFake()
+    item = _Judge(fake, votes=3).judge("c.tbd", cands, *_TBD)
+    assert item.status == Status.PASS
+    assert len(fake.calls) == 9
+    batch_users = [u for _, u in fake.calls[::3]]
+    assert [sum(1 for ln in u.splitlines() if ln[:1].isdigit()) for u in batch_users] == [20, 20, 5]
+    assert all(u.splitlines()[1].startswith("1. ") for u in batch_users)
+
+
+def test_batched_offenders_map_back_to_the_right_candidates():
+    # Flag only the 3rd item of the 2nd batch -> global candidate index 22 (lineno 23).
+    cands = [{"name": f"E{i}", "body": "x", "lineno": i + 1} for i in range(25)]
+    fake = SizedFake(lambda user, i: "stub_needs_tbd" if ("E22" in user and i == 2) else "ok")
+    item = _Judge(fake, votes=3).judge("c.tbd", cands, *_TBD)
+    assert item.status == Status.FAIL
+    assert item.evidence.lines == [23] and item.evidence.found == "E22"
+
+
+def test_one_unparseable_batch_fails_closed_and_names_its_lines():
+    cands = [{"name": f"E{i}", "body": "x", "lineno": i + 1} for i in range(25)]
+
+    class SecondBatchBroken(SizedFake):
+        def complete(self, system, user):
+            return "not json" if "E20" in user else super().complete(system, user)
+
+    item = _Judge(SecondBatchBroken(), votes=3).judge("c.tbd", cands, *_TBD)
+    assert item.status == Status.FAIL
+    assert "[REVIEW]" in item.evidence.detail and "1 of 2 batch" in item.evidence.detail
+    assert item.evidence.lines == list(range(21, 26))
 
 
 def test_unknown_labels_ignored_then_fail_closed_when_all_unknown():

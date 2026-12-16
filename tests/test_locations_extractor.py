@@ -29,7 +29,7 @@ Coverage:
   * bool source_id -> dropped, never silently indexed as 0/1.
   * ClaudeJSONError on batch 1, valid batch 2 -> batch 2 survives, error logged.
   * empty input -> [] with zero API calls.
-  * defaults reach the request: Sonnet model + max_tokens 8192.
+  * defaults reach the request: Sonnet model + max_tokens 32768.
 """
 
 import json
@@ -585,7 +585,7 @@ def test_defaults_are_sonnet_and_big_max_tokens():
     agent = LocationsExtractor(client=FakeClient(["[]"]))
     assert agent.model == "claude-sonnet-4-6"   # NOT overridden to Haiku
     assert agent.temperature == 0.2             # NOT overridden to 0
-    assert agent.max_tokens == 8192
+    assert agent.max_tokens == 32768
     assert agent.batch_size == 20
     assert agent.verify_quotes is True
 
@@ -598,13 +598,13 @@ def test_defaults_reach_the_request():
 
     sent = client.messages.calls[0]
     assert sent["model"] == "claude-sonnet-4-6"
-    assert sent["max_tokens"] == 8192
+    assert sent["max_tokens"] == 32768
     assert sent["temperature"] == 0.2   # NOT overridden to 0 like the noise filter
 
 
 def test_explicit_max_tokens_beats_setdefault():
     agent = LocationsExtractor(client=FakeClient(["[]"]), max_tokens=2048)
-    assert agent.max_tokens == 2048  # explicit wins over the 8192 setdefault
+    assert agent.max_tokens == 2048  # explicit wins over the 32768 setdefault
 
 
 def test_batch_size_must_be_positive():

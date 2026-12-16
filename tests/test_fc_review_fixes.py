@@ -68,7 +68,7 @@ sub
 
 ## History
 
-- <a id="ev"></a>**The Event** — about 200 years ago. It happened.[^1]
+- <a id="ev"></a>**The Event** — 200 years ago. It happened.[^1]
 
 ### Could Not Place
 

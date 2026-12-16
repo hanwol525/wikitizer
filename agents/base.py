@@ -203,9 +203,9 @@ class BaseAgent:
         only as an unexplained JSON parse failure, and a reply cut off mid-JSON is
         often completed by the json_repair fallback (:func:`loads_tolerant`, which
         the reconciler's parser falls back on too) into a valid but shorter result,
-        so the warning may be the only sign that anything was lost. ``stop_reason``
-        is read with ``getattr`` because the OpenAI-compat response (and the test
-        fakes) don't carry one.
+        so the warning may be the only sign that anything was lost. The OpenAI-compat
+        response carries a ``stop_reason`` too (``finish_reason="length"`` maps to
+        ``max_tokens``); it is read with ``getattr`` because the test fakes may not.
 
         Deliberately cache-free: the dev cache lives in :meth:`call_claude_json`
         and is written only after a response parses, so it can't poison the

@@ -63,7 +63,9 @@ def test_kebab_evidence_reports_expected_found_style():
 
 
 def test_non_ascii_evidence_shows_transliteration_arrow():
-    bad = GOOD.replace('<a id="alpha"></a>Alpha', '<a id="skjoldr"></a>Skjöldr')
+    # Mixed styles (one kept, one transliterated) -> on the tie the transliterated one is shown.
+    bad = (GOOD.replace('<a id="alpha"></a>Alpha', '<a id="skjoldr"></a>Skjöldr')
+               .replace('<a id="beta"></a>Beta', '<a id="aldvarðr"></a>Aldvarðr'))
     ev = item(bad, L.check_slugs_non_ascii).evidence
     assert "Skjöldr" in (ev.found or "") and "skjoldr" in (ev.found or "")
 

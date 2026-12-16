@@ -543,7 +543,7 @@ def test_defaults_are_sonnet_and_big_max_tokens():
     agent = ItemExtractor(client=FakeClient(["[]"]))
     assert agent.model == "claude-sonnet-4-6"
     assert agent.temperature == 0.2
-    assert agent.max_tokens == 8192
+    assert agent.max_tokens == 32768
     assert agent.batch_size == 20
     assert agent.verify_quotes is True
 
@@ -556,7 +556,7 @@ def test_defaults_reach_the_request():
 
     sent = client.messages.calls[0]
     assert sent["model"] == "claude-sonnet-4-6"
-    assert sent["max_tokens"] == 8192
+    assert sent["max_tokens"] == 32768
     assert sent["temperature"] == 0.2
 
 

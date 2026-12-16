@@ -84,11 +84,13 @@ def test_parse_args_output_that_is_a_directory_errors(tmp_path):
 def test_restricted_path_matches_the_old_hardcoded_default():
     # The derivation must reproduce Part 2's RESTRICTED_OUTPUT_PATH exactly, so the
     # default behaviour is unchanged by the CLI. This is the anchor test.
-    assert str(restricted_path(DEFAULT_OUTPUT_PATH)) == "output/wiki_restricted.md"
+    # as_posix(), not str(): str() of a Path uses the OS separator, so on Windows it
+    # reads 'output\\wiki_restricted.md' even though the path is identical.
+    assert restricted_path(DEFAULT_OUTPUT_PATH).as_posix() == "output/wiki_restricted.md"
 
 
 def test_restricted_path_follows_output_wherever_it_points():
-    assert str(restricted_path("/tmp/mywiki.md")) == "/tmp/mywiki_restricted.md"
+    assert restricted_path("/tmp/mywiki.md").as_posix() == "/tmp/mywiki_restricted.md"
 
 
 def test_restricted_path_handles_a_path_with_no_extension():

@@ -34,6 +34,7 @@ import re
 from typing import Optional
 
 from agents.base import BaseAgent, ClaudeJSONError
+from agents.llm_client import DEFAULT_REPLY_MAX_TOKENS
 from models.lore import Quote
 from models.message import Message
 
@@ -120,9 +121,11 @@ class BaseExtractor(BaseAgent):
         if batch_size < 1:
             raise ValueError("batch_size must be >= 1")
         # Extractor output (full entries + verbatim quotes) is far fatter than the
-        # noise filter's tiny label rows; a cut-off reply fails to parse and dies.
+        # noise filter's tiny label rows; a cut-off reply fails to parse and dies. The
+        # reply alone needed up to 8192; the shared ceiling also leaves room for a
+        # thinking model's reasoning (see DEFAULT_REPLY_MAX_TOKENS).
         # setdefault, not a hard set, so an explicit max_tokens=... still wins.
-        kwargs.setdefault("max_tokens", 8192)
+        kwargs.setdefault("max_tokens", DEFAULT_REPLY_MAX_TOKENS)
         # NB: extractors deliberately do NOT override model/temperature --
         # BaseAgent's Sonnet @ 0.2 is exactly what careful extraction wants.
         super().__init__(**kwargs)

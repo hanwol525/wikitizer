@@ -75,10 +75,13 @@ def test_anchor_matches_name_disambiguation_suffix():
     assert anchor_matches_name("aldenburg-3", "Aldenburg")
 
 
-def test_anchor_matches_name_rejects_transliteration_and_junk():
-    # A transliterated accent must NOT match -- that's the whole point of preserving non-ASCII.
-    assert not anchor_matches_name("skjoldr-aldvarr", "Skjöldr Aldvarðr")
+def test_anchor_matches_name_accepts_kept_or_transliterated_accents_rejects_junk():
+    # Kept (golden) and ASCII-transliterated (renderer) accents are both valid slug styles;
+    # fc.slugs.non-ascii polices that a WOF uses ONE of them consistently.
     assert anchor_matches_name("skjöldr-aldvarðr", "Skjöldr Aldvarðr")
+    assert anchor_matches_name("skjoldr-aldvarr", "Skjöldr Aldvarðr")
+    assert anchor_matches_name("skjoldrs-hall-2", "Skjöldr's Hall")
+    assert not anchor_matches_name("skjoldr's-hall", "Skjöldr's Hall")  # apostrophe kept: still a bug
     assert not anchor_matches_name("something-else", "Aldenburg")
     assert not anchor_matches_name("aldenburg-x", "Aldenburg")     # non-numeric suffix
     assert not anchor_matches_name("", "!!!")                      # empty base can't match

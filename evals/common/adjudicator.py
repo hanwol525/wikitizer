@@ -2,8 +2,8 @@
 
 An eval's adjudicator subclasses ``BaseAdjudicator`` and adds its own tiny single-purpose
 prompts + candidate payloads + label vocab; the voting machinery lives here. Each check
-judges its whole (small) candidate set ``votes`` times and takes a per-candidate majority;
-the verdicts fold into ONE ``Item`` (``engine="model"``).
+judges its candidate set in batches of ``batch_size``, each batch ``votes`` times, and takes a
+per-candidate majority; the verdicts fold into ONE ``Item`` (``engine="model"``).
 
 FIX #5 (vote hygiene): a vote that returns the wrong number of verdicts is discarded as an
 abstain, so misaligned indices can never silently corrupt the per-candidate majority; if
@@ -38,6 +38,10 @@ class BaseAdjudicator:
     ``complete(system, user) -> str``). Subclasses add the eval-specific ``judge_*`` methods;
     they get ``_vote`` / ``_judge`` for free and override ``describe`` to attach criterion
     prose to the emitted items."""
+
+    # Max candidates per judge call in ``_judge``: small enough that a flash-sized judge
+    # reliably returns exactly one verdict per numbered item.
+    batch_size = 20
 
     def __init__(self, model_client, votes: int = 3):
         self.model_client = model_client
@@ -90,16 +94,38 @@ class BaseAdjudicator:
                     disagreements.append(i)       # a non-unanimous but decided split
         return labels, disagreements
 
-    def _judge(self, cid: str, system: str, user: str, candidates: List[dict],
+    def _judge(self, cid: str, system: str, rows: List[str], candidates: List[dict],
                allowed: set, bad_label: str, offender_label: str) -> Item:
         """Fold a voted judgment over ``candidates`` into ONE ``Item``: fail-closed when the
         model returned nothing parseable, pass when no candidate is an offender, else fail
-        with the offenders in the evidence."""
-        labels, disagreements = self._vote(system, user, len(candidates), allowed, bad_label)
-        lines = [c.get("lineno") for c in candidates if c.get("lineno")]
-        if labels is None:
+        with the offenders in the evidence.
+
+        ``rows`` is one un-numbered text row per candidate. They are judged in batches of
+        ``batch_size`` (each batch numbered 1..k and voted ``votes`` times on its own), because
+        a small judge asked for 100+ verdicts in one reply routinely miscounts -- and a
+        wrong-length vote is discarded (FIX #5), so one big prompt could lose EVERY vote."""
+        labels: List[str] = []
+        disagreements: List[int] = []
+        failed_batches = 0
+        unjudged_lines: List[int] = []
+        n_batches = 0
+        for start in range(0, len(candidates), self.batch_size):
+            n_batches += 1
+            batch_rows = rows[start:start + self.batch_size]
+            batch = candidates[start:start + self.batch_size]
+            user = "Items:\n" + "\n".join(f"{i + 1}. {r}" for i, r in enumerate(batch_rows))
+            b_labels, b_dis = self._vote(system, user, len(batch), allowed, bad_label)
+            if b_labels is None:
+                failed_batches += 1
+                unjudged_lines.extend(c.get("lineno") for c in batch if c.get("lineno"))
+                continue
+            labels.extend(b_labels)
+            disagreements.extend(start + i for i in b_dis)
+        if failed_batches:
             return self._model_item(cid, Status.FAIL, Evidence(
-                lines=lines, detail="[REVIEW] model returned no parseable verdicts; failing closed"))
+                lines=unjudged_lines,
+                detail=(f"[REVIEW] model returned no parseable verdicts for {failed_batches} of "
+                        f"{n_batches} batch(es); failing closed")))
         offenders = [c for c, lab in zip(candidates, labels) if lab == offender_label]
         note = ""
         if disagreements:

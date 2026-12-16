@@ -33,8 +33,10 @@ it introduces no new quotes to verbatim-verify and does not batch by source_file
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 from agents.base import BaseAgent, ClaudeJSONError
+from agents.llm_client import DEFAULT_REPLY_MAX_TOKENS
 
 logger = logging.getLogger(__name__)
 
@@ -217,14 +219,33 @@ class ProseAgent(BaseAgent):
     set; the inputs are never mutated. Sonnet @ 0.2 (careful); larger max_tokens because
     a batched reply of full paragraphs is fat."""
 
-    def __init__(self, batch_size: int = 12, **kwargs):
+    def __init__(self, batch_size: int = 12, max_workers: int = 1, **kwargs):
         if batch_size < 1:
             raise ValueError("batch_size must be >= 1")
-        # Extraction-grade output size; a cut-off reply fails to parse.
-        kwargs.setdefault("max_tokens", 8192)
+        if max_workers < 1:
+            raise ValueError("max_workers must be >= 1")
+        # Extraction-grade output size (plus room for a thinking model's reasoning); a
+        # cut-off reply fails to parse.
+        kwargs.setdefault("max_tokens", DEFAULT_REPLY_MAX_TOKENS)
         super().__init__(**kwargs)
         # Named (not in **kwargs) so it isn't forwarded to BaseAgent.
         self.batch_size = batch_size
+        # How many batches to polish concurrently. 1 (default) = strictly sequential; the
+        # orchestrator raises it so a slow thinking model (seconds to minutes per batch)
+        # doesn't serialize the whole pass. Results are kept in input order either way.
+        self.max_workers = max_workers
+
+    def _run_batches(self, system_prompt, payloads):
+        """`_polish_call` over each payload -> one {id: body} dict per payload, in payload
+        order. Concurrent when max_workers > 1 (the shared client is thread-safe, and
+        `_polish_call` never raises, so one bad batch can't sink the others)."""
+        def call(payload):
+            return self._polish_call(system_prompt, payload, len(payload["items"]))
+        if self.max_workers <= 1 or len(payloads) <= 1:
+            return [call(p) for p in payloads]
+        # map() yields in submission order, so bodies stay aligned with their batch.
+        with ThreadPoolExecutor(max_workers=min(self.max_workers, len(payloads))) as pool:
+            return list(pool.map(call, payloads))
 
     # -- entities ----------------------------------------------------------- #
     def polish_entities(self, entities) -> list:
@@ -234,21 +255,20 @@ class ProseAgent(BaseAgent):
         if not entities:
             return list(entities)
 
+        def _item(i, e):
+            # pronouns only for a declared Character (others don't carry the field);
+            # omit the key when empty so the payload/prompt stays minimal for NPCs + non-chars.
+            it = {"id": i, "name": e.name, "facts": [d.text for d in e.details]}
+            pron = getattr(e, "pronouns", None)
+            if pron:
+                it["pronouns"] = list(pron)
+            return it
+
+        chunks = [entities[start:start + self.batch_size]
+                  for start in range(0, len(entities), self.batch_size)]
+        payloads = [{"items": [_item(i, e) for i, e in enumerate(chunk)]} for chunk in chunks]
         out = []
-        for start in range(0, len(entities), self.batch_size):
-            chunk = entities[start:start + self.batch_size]
-
-            def _item(i, e):
-                # pronouns only for a declared Character (others don't carry the field);
-                # omit the key when empty so the payload/prompt stays minimal for NPCs + non-chars.
-                it = {"id": i, "name": e.name, "facts": [d.text for d in e.details]}
-                pron = getattr(e, "pronouns", None)
-                if pron:
-                    it["pronouns"] = list(pron)
-                return it
-
-            payload = {"items": [_item(i, e) for i, e in enumerate(chunk)]}
-            bodies = self._polish_call(ENTITY_PROSE_PROMPT, payload, len(chunk))
+        for chunk, bodies in zip(chunks, self._run_batches(ENTITY_PROSE_PROMPT, payloads)):
             for i, e in enumerate(chunk):
                 body = bodies.get(i)
                 if body and body.strip():
@@ -269,12 +289,12 @@ class ProseAgent(BaseAgent):
         if not events:
             return list(events)
 
+        chunks = [events[start:start + self.batch_size]
+                  for start in range(0, len(events), self.batch_size)]
+        payloads = [{"items": [{"id": i, "name": e.name, "description": e.description}
+                               for i, e in enumerate(chunk)]} for chunk in chunks]
         out = []
-        for start in range(0, len(events), self.batch_size):
-            chunk = events[start:start + self.batch_size]
-            payload = {"items": [{"id": i, "name": e.name, "description": e.description}
-                                 for i, e in enumerate(chunk)]}
-            bodies = self._polish_call(EVENT_PROSE_PROMPT, payload, len(chunk))
+        for chunk, bodies in zip(chunks, self._run_batches(EVENT_PROSE_PROMPT, payloads)):
             for i, e in enumerate(chunk):
                 body = bodies.get(i)
                 if body and body.strip():

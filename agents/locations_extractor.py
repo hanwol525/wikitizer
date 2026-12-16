@@ -18,8 +18,8 @@ shape* -- is the template-method seam.
 Design notes carried by the base (here for the reader, enforced there):
 
   * **Sonnet @ 0.2, not Haiku @ 0.** Careful extraction wants reasoning, so we
-    keep ``BaseAgent``'s defaults and only raise ``max_tokens`` (to 8192) -- a
-    cut-off reply fails to parse and dies. Both handled in ``BaseExtractor``.
+    keep ``BaseAgent``'s defaults and only raise ``max_tokens`` (to
+    ``DEFAULT_REPLY_MAX_TOKENS``) -- a cut-off reply fails to parse and dies. Both handled in ``BaseExtractor``.
   * **Claude never supplies metadata.** Each detail cites a message by
     ``source_id``; Python looks the message up and attaches its speaker/source.
   * **Verbatim-quote verification (on by default).** A quote that isn't really in

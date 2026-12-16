@@ -1187,10 +1187,11 @@ def test_entity_for_prompt_key_order_is_stable_all_types(Model):
 # resolver applies the RECONCILE default, so the last test passes it explicitly.)
 def test_default_max_tokens_reaches_the_request():
     # Opus 5.5 thinks before answering and its thinking counts against max_tokens, so
-    # the default budget must cover thinking + the decision JSON.
+    # the default budget must cover thinking + the decision JSON (more of it at a higher
+    # effort setting).
     rec = make_reconciler([GOOD_MERGE])
     rec.reconcile(_typo_pair())
-    assert rec.client.messages.calls[0]["max_tokens"] == 16384
+    assert rec.client.messages.calls[0]["max_tokens"] == 64000
 
 
 def test_explicit_max_tokens_still_wins():

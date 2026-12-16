@@ -278,14 +278,34 @@ def test_end_turn_logs_no_warning(caplog):
 
 
 def test_response_without_stop_reason_logs_no_warning(caplog):
-    # The OpenAI-compat wrapper's response has no stop_reason attribute at all; reading
-    # it must neither crash nor warn.
-    resp = _Response("done")
-    assert not hasattr(resp, "stop_reason")
+    # A response (e.g. a test fake) with no stop_reason attribute at all: reading it must
+    # neither crash nor warn.
+    class _Bare:
+        content = [FakeTextBlock("done")]
+    agent = BaseAgent(client=FakeClient([_Bare()]))
+    with caplog.at_level(logging.WARNING, logger="agents.base"):
+        assert agent.call_claude("sys", "usr") == "done"
+    assert _base_warnings(caplog) == []
+
+
+def test_compat_response_finished_normally_logs_no_warning(caplog):
+    resp = _Response("done")                      # the OpenAI-compat wrapper's response
+    assert resp.stop_reason is None
     agent = BaseAgent(client=FakeClient([resp]))
     with caplog.at_level(logging.WARNING, logger="agents.base"):
         assert agent.call_claude("sys", "usr") == "done"
     assert _base_warnings(caplog) == []
+
+
+def test_compat_response_cut_off_at_max_tokens_warns(caplog):
+    # finish_reason="length" on the OpenAI-compat path becomes stop_reason="max_tokens", so
+    # a reply cut off at the ceiling is flagged there too (json_repair could otherwise turn
+    # it into a valid but shorter result without a trace).
+    resp = _Response('[{"name": "Riv', stop_reason="max_tokens")
+    agent = BaseAgent(client=FakeClient([resp]))
+    with caplog.at_level(logging.WARNING, logger="agents.base"):
+        agent.call_claude("sys", "usr")
+    assert any("stop_reason=max_tokens" in r.getMessage() for r in _base_warnings(caplog))
 
 
 def test_reply_cut_off_by_thinking_warns_and_json_retry_still_recovers(caplog):

@@ -214,7 +214,7 @@ def test_base_build_entry_raises_not_implemented():
 
 def test_base_defaults_max_tokens_and_named_params():
     agent = make_base_extractor()
-    assert agent.max_tokens == 8192     # setdefault carried by BaseExtractor
+    assert agent.max_tokens == 32768     # setdefault carried by BaseExtractor
     assert agent.model == "claude-sonnet-4-6"  # NOT overridden to Haiku
     assert agent.temperature == 0.2
     assert agent.batch_size == 20
