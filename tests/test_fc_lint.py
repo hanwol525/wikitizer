@@ -316,6 +316,26 @@ A body.[^1]
     assert st(wrong_stem, L.check_slugs_disambiguation) in ("fail", "partial")
 
 
+def _clash_wof(name, first_anchor, second_anchor):
+    return (f"# T\n\nsub\n\n## Locations\n\n### <a id=\"{first_anchor}\"></a>{name}\n\nA place.[^1]\n\n"
+            f"## Characters\n\n### <a id=\"{second_anchor}\"></a>{name}\n\nA person.[^1]\n\n"
+            f"## Footnotes\n\n[^1]: `q` — Matt, log.txt\n")
+
+
+def test_slugs_disambiguation_accepts_every_slug_style_of_the_name():
+    # The stem may be the name's slug in ANY style: golden (letters kept), ASCII-folded, or the
+    # production pipeline's own text_norm.slug (which also drops "&" / "." instead of
+    # hyphenating). Real pipeline output for a clashing accented or punctuated name must pass.
+    from text_norm import slug as pipeline_slug
+    for name, kept in (("Skjöldr", "skjöldr"), ("Björn's Café", "björns-café"),
+                       ("Fish&Chips", "fish-chips"), ("J.R. Krieger", "j-r-krieger")):
+        made = pipeline_slug(name)                       # what the pipeline writes
+        assert st(_clash_wof(name, made, made + "-2"), L.check_slugs_disambiguation) == "pass", name
+        assert st(_clash_wof(name, kept, kept + "-2"), L.check_slugs_disambiguation) == "pass", name
+        # A wrong stem still fails, whichever style the name's real slug would take.
+        assert st(_clash_wof(name, "foo", "bar-2"), L.check_slugs_disambiguation) in ("fail", "partial")
+
+
 # --- cross-links ------------------------------------------------------------ #
 
 def test_links_format():

@@ -38,7 +38,9 @@ equally valid alternative, FC grades *consistency*, not the golden's exact choic
 - `fc.slugs.non-ascii`: keeping accents in slugs (`skjöldr`) and transliterating them
   (`skjoldr`) both pass. Only a mix fails.
 - `fc.slugs.disambiguation`: clashing anchors must be distinct, with a `-N` suffix on all but
-  one. A kept leading article (`the-citadel` / `the-citadel-2`) is fine.
+  one. A kept leading article (`the-citadel` / `the-citadel-2`) is fine. Each anchor must also be
+  a slug of the clashing name, in any style: accents kept or transliterated, or the pipeline's
+  own slug (`skjoldr`, `fishchips` for "Fish&Chips"). Unrelated anchors (`foo-2` / `bar-3`) fail.
 - `fc.list-entries.anchor-bold`: a bullet entry must open with its `**bold**` name. The anchor
   is optional (the renderer leaves it off entries nothing links to), but if there is one it
   must come first.
