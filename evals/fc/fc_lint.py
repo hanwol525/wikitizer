@@ -35,10 +35,10 @@ from evals.fc.models import FCItem
 CRITERION_TEXT = {
     "fc.title.single-h1": "one title H1 at top (na if no title)",
     "fc.title.subtitle-present": "prose line under the title (na if no title)",
-    "fc.sections.consistent-depth": "section headers all one level below the title",
+    "fc.sections.consistent-depth": "section headers all at one consistent level",
     "fc.sections.no-anchor": "no anchor on section headers",
-    "fc.layout.hr-separators": "--- between top matter and each section",
-    "fc.entries.depth": "entries one level below their section",
+    "fc.layout.hr-separators": "--- between sections used consistently (all or none)",
+    "fc.entries.depth": "entries at one consistent level below their section",
     "fc.entries.inline-anchor": "anchor placed right before each entry name",
     "fc.entries.alphabetized": "entries A-Z within a section, ignoring leading 'The'",
     "fc.entries.grouping-no-anchor": "group label vs entry-missing-anchor",
@@ -46,12 +46,12 @@ CRITERION_TEXT = {
     "fc.anchors.unique-ids": "all anchor ids unique",
     "fc.slugs.kebab-case": "slugs lowercase, hyphen-joined",
     "fc.slugs.punctuation": "apostrophes/quotes dropped, parens flattened in slugs",
-    "fc.slugs.non-ascii": "non-ASCII letters preserved in slugs",
+    "fc.slugs.non-ascii": "non-ASCII letters in slugs handled consistently (kept or transliterated)",
     "fc.slugs.disambiguation": "-N suffix for cross-section name clashes",
     "fc.links.format": "well-formed [text](#slug)",
     "fc.links.resolve": "every #slug resolves to a real id",
-    "fc.list-entries.anchor-bold": "bullet starts with anchor + bold name",
-    "fc.list-entries.approx-tilde": "approximate figures marked ~",
+    "fc.list-entries.anchor-bold": "bullet opens with a bold name (any anchor leads it)",
+    "fc.list-entries.approx-tilde": "approximate figures marked (~ or a hedge word)",
     "fc.fnref.format": "[^n] marker format",
     "fc.fnref.adjacent": "stacked refs, no separator",
     "fc.fndef.collected": "all defs in one end section",
@@ -81,6 +81,21 @@ _KEBAB_RE = re.compile(r"[^\W_]+(?:-[^\W_]+)*$", re.UNICODE)
 _PUNCT_IN_NAME = re.compile(r"['‘’\"“”()]")
 _BACKTICK_SPAN = re.compile(r"`[^`]*`")
 _FN_REF_INLINE = re.compile(r"\[\^([^\]]*)\]")
+# A trailing "-N" disambiguation suffix on an anchor id.
+_DISAMBIG_SUFFIX = re.compile(r"-\d+$")
+# A list-entry bullet's shape: an OPTIONAL leading canonical anchor, then the bold name.
+_BULLET_ENTRY_SHAPE = re.compile(r'^\s*[-*+]\s+(?:<a id="[^"]*"></a>\s*)?\*\*.+?\*\*')
+_BULLET_LEADING_ANCHOR = re.compile(r'^\s*[-*+]\s+<a id="[^"]*"></a>')
+_ANY_CANONICAL_ANCHOR = re.compile(r'<a id="[^"]*"></a>')
+
+
+def _minority(group_a: list, group_b: list, tie_offender: list) -> list:
+    """For a consistency check split into two conventions: the smaller group is the
+    inconsistent one. On a tie, ``tie_offender`` (the group that departs from the golden
+    convention) is reported."""
+    if len(group_a) == len(group_b):
+        return tie_offender
+    return group_a if len(group_a) < len(group_b) else group_b
 
 
 # --- shared helpers --------------------------------------------------------- #
@@ -157,10 +172,13 @@ def check_sections_consistent_depth(p: ParsedWOF) -> FCItem:
     cid = "fc.sections.consistent-depth"
     if not p.sections:
         return _na(cid, "no sections")
-    # Section-divider headings = those preceded by an HR (the `---` between sections). They
-    # must all sit at the expected section level S (one below the title, else the top level).
+    # Section headers only need to sit at ONE consistent level -- how deep that level is (one
+    # below the title or further) doesn't matter; the parser reads S off the document. The
+    # signal for a stray is an HR-preceded heading (a `---`-introduced section divider) at a
+    # different level. With no `---` in use, fall back to the section headings themselves.
     dividers = [h for h in p.headings if _preceded_by_hr(p, h.lineno)]
-    checked = dividers or [p.headings[i] for i, _ in enumerate([s for s in p.sections])]
+    sec_lines = {s.lineno for s in p.sections}
+    checked = dividers or [h for h in p.headings if h.lineno in sec_lines]
     offenders = [h for h in checked if h.level != p.section_level]
     if not offenders:
         return _item(cid, Status.PASS, Evidence(
@@ -189,21 +207,31 @@ def check_sections_no_anchor(p: ParsedWOF) -> FCItem:
 
 
 def check_layout_hr(p: ParsedWOF) -> FCItem:
+    # CONSISTENCY, not presence: `---` is a decorative choice (section headers already break
+    # the page), so a WOF that separates EVERY section with a rule passes, and so does one that
+    # uses NO rules at all. Only a mix fails -- the minority boundaries are the offenders. The
+    # boundaries graded are section-to-section ones; the top-matter rule under a title is
+    # optional either way.
     cid = "fc.layout.hr-separators"
-    if not p.sections:
-        return _na(cid, "no sections")
-    offenders = []
-    for i, s in enumerate(p.sections):
-        # The first section needs a leading HR only when there is top matter (a title) above it.
-        if i == 0 and not p.opens_with_title:
-            continue
-        if not _preceded_by_hr(p, s.lineno):
-            offenders.append(s)
-    st = status_from_counts(len(p.sections), len(offenders))
-    if not offenders:
-        return _item(cid, st, Evidence(lines=[], detail="--- separates the top matter and every section"))
-    return _item(cid, st, Evidence(lines=[s.lineno for s in offenders],
-                                   detail=f"{len(offenders)} section(s) not preceded by a '---' rule"))
+    if len(p.sections) < 2:
+        return _na(cid, "fewer than two sections, so no section boundaries to separate")
+    boundaries = p.sections[1:]
+    with_hr = [s for s in boundaries if _preceded_by_hr(p, s.lineno)]
+    without_hr = [s for s in boundaries if not _preceded_by_hr(p, s.lineno)]
+    if not without_hr:
+        return _item(cid, Status.PASS, Evidence(
+            lines=[], detail=f"--- separates all {len(boundaries)} section boundaries"))
+    if not with_hr:
+        return _item(cid, Status.PASS, Evidence(
+            lines=[], detail=f"no --- rules used at any of the {len(boundaries)} section boundaries (consistent)"))
+    offenders = _minority(with_hr, without_hr, tie_offender=without_hr)
+    st = status_from_counts(len(boundaries), len(offenders))
+    has = "preceded" if offenders is with_hr else "not preceded"
+    return _item(cid, st, Evidence(
+        lines=[s.lineno for s in offenders],
+        detail=f"--- used inconsistently: {len(offenders)} of {len(boundaries)} section(s) {has} by a '---' rule",
+        expected="--- before every section, or before none",
+        found=f"{len(with_hr)} with, {len(without_hr)} without"))
 
 
 # --- entries ---------------------------------------------------------------- #
@@ -342,16 +370,25 @@ def check_slugs_punctuation(p: ParsedWOF) -> FCItem:
 
 
 def check_slugs_non_ascii(p: ParsedWOF) -> FCItem:
+    # CONSISTENCY, not one convention: keeping the letters (golden: "skjöldr") and ASCII-
+    # transliterating them ("skjoldr") are both valid slug styles. Only a WOF that does BOTH
+    # fails -- the minority style is the offender (on a tie, the transliterated ones, since the
+    # golden keeps the letters).
     cid = "fc.slugs.non-ascii"
     cases = [(s, e) for s, e in _all_entries(p) if e.anchor_id and has_non_ascii_letter(e.name)]
     if not cases:
         return _na(cid, "no entry names contain non-ASCII letters")
-    offenders = [(s, e) for s, e in cases if not has_non_ascii_letter(e.anchor_id)]
+    kept = [(s, e) for s, e in cases if has_non_ascii_letter(e.anchor_id)]
+    folded = [(s, e) for s, e in cases if not has_non_ascii_letter(e.anchor_id)]
+    if not kept or not folded:
+        style = "kept" if kept else "transliterated to ASCII"
+        return _item(cid, Status.PASS, Evidence(
+            lines=[], detail=f"{len(cases)} non-ASCII name(s), letters consistently {style} in the slug"))
+    offenders = _minority(kept, folded, tie_offender=folded)
     st = status_from_counts(len(cases), len(offenders))
-    if not offenders:
-        return _item(cid, st, Evidence(lines=[], detail=f"{len(cases)} non-ASCII name(s) preserved in the slug"))
+    style = "kept" if offenders is kept else "transliterated"
     return _item(cid, st, Evidence(lines=[e.lineno for _, e in offenders],
-                                   detail=f"{len(offenders)} non-ASCII name(s) transliterated in the slug",
+                                   detail=f"mixed slug styles: {len(offenders)} of {len(cases)} non-ASCII name(s) {style}, the rest not",
                                    found="; ".join(f"{e.name}->{e.anchor_id}" for _, e in offenders[:5])))
 
 
@@ -374,10 +411,17 @@ def check_slugs_disambiguation(p: ParsedWOF) -> FCItem:
     offenders = []
     for base, members in clashes.items():
         anchors = [e.anchor_id for _, e in members]
-        # OK when the anchors are all distinct and follow base / base-N.
+        # OK when the anchors are all distinct, every one is the clashing name's slug (with or
+        # without a kept leading article, optionally -N suffixed), and every one but (at most)
+        # the first carries a -N suffix. A kept article ("the-citadel" / "the-citadel-2") is as
+        # valid as a dropped one -- the golden itself does both. The stem is checked for the
+        # GROUP, not per entry: an entry named "Citadel" may legitimately be anchored
+        # "the-citadel" when its sibling is "The Citadel".
         distinct = len(set(anchors)) == len(anchors)
-        suffixed_ok = all(a == base or re.fullmatch(re.escape(base) + r"-\d+", a) for a in anchors)
-        if not (distinct and suffixed_ok):
+        stem = re.compile(r"(?:the-)?" + re.escape(base) + r"(?:-\d+)?")
+        stems_ok = all(stem.fullmatch(a) for a in anchors)
+        unsuffixed = [a for a in anchors if not _DISAMBIG_SUFFIX.search(a)]
+        if not (distinct and stems_ok and len(unsuffixed) <= 1):
             offenders.append((base, members))
     st = status_from_counts(len(clashes), len(offenders))
     if not offenders:
@@ -433,14 +477,26 @@ def check_list_anchor_bold(p: ParsedWOF) -> FCItem:
     bullets = [(s, e) for s, e in _all_entries(p) if e.is_bullet]
     if not bullets:
         return _na(cid, "no bullet-list entry sections")
-    # A well-formed bullet entry parsed an anchor id AND a bold name (raw still shows both).
-    offenders = [(s, e) for s, e in bullets
-                 if e.anchor_id is None or not re.search(r"\*\*.+?\*\*", e.raw)]
+    # Mirrors fc.entries.inline-anchor (the ATX twin): verify the anchor's POSITION when one
+    # exists, never require its presence. The anchor is invisible once rendered, the renderer
+    # deliberately withholds one from an entry nothing links to, and a link to a missing anchor
+    # is fc.links.resolve's job. So a bullet is well-formed when it opens with the **bold** name,
+    # optionally preceded by the anchor -- and an anchor sitting anywhere else is the offender.
+    def _well_formed(raw: str) -> bool:
+        if not _BULLET_ENTRY_SHAPE.match(raw):
+            return False
+        return bool(_BULLET_LEADING_ANCHOR.match(raw)) or not _ANY_CANONICAL_ANCHOR.search(raw)
+
+    offenders = [(s, e) for s, e in bullets if not _well_formed(e.raw)]
     st = status_from_counts(len(bullets), len(offenders))
     if not offenders:
-        return _item(cid, st, Evidence(lines=[], detail=f"{len(bullets)} bullet entries open with anchor + **bold** name"))
+        anchored = sum(1 for _, e in bullets if _BULLET_LEADING_ANCHOR.match(e.raw))
+        return _item(cid, st, Evidence(
+            lines=[], detail=f"{len(bullets)} bullet entries open with a **bold** name "
+                             f"({anchored} with a leading anchor)"))
     return _item(cid, st, Evidence(lines=[e.lineno for _, e in offenders],
-                                   detail=f"{len(offenders)} bullet(s) missing a leading anchor or bold name"))
+                                   detail=f"{len(offenders)} bullet(s) not opening with a **bold** name "
+                                          f"(or with an anchor placed after it)"))
 
 
 # --- footnote references ---------------------------------------------------- #
@@ -639,6 +695,17 @@ def _clean_prose(text: str) -> str:
 
 _FIGURE_RE = re.compile(r"(?<!~)\b\d[\d,]*\b")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+# A figure already signalled as approximate IN WORDS ("around 200", "about 40", "some 50",
+# "40 or so", "40-ish") is marked just as well as "~200" -- it never becomes a candidate.
+_HEDGE_BEFORE = re.compile(
+    r"(?:\b(?:about|around|roughly|approximately|approx\.?|nearly|almost|some|circa|ca\.|c\.|"
+    r"over|under|more\s+than|less\s+than|fewer\s+than|at\s+least|upwards\s+of|up\s+to)"
+    r"|~)\s*$", re.IGNORECASE)
+_HEDGE_AFTER = re.compile(r"^(?:-?ish\b|-odd\b|\s+or\s+so\b|\s*\+|\s+odd\b)", re.IGNORECASE)
+
+
+def _hedged(sentence: str, m) -> bool:
+    return bool(_HEDGE_BEFORE.search(sentence[:m.start()]) or _HEDGE_AFTER.match(sentence[m.end():]))
 
 
 def grouping_candidates(p: ParsedWOF) -> List[dict]:
@@ -661,8 +728,9 @@ def grouping_candidates(p: ParsedWOF) -> List[dict]:
 
 
 def figure_candidates(p: ParsedWOF) -> List[dict]:
-    """Every numeric prose figure NOT already tilde-marked, with the sentence it sits in.
-    Excludes footnote refs and digits inside anchors/links/slugs (FIX #4). Deduped."""
+    """Every numeric prose figure NOT already marked approximate (a ``~`` or a hedge word like
+    "around"/"about"/"or so"), with the sentence it sits in. Excludes footnote refs and digits
+    inside anchors/links/slugs (FIX #4). Deduped."""
     out = []
     seen = set()
     for i, line in enumerate(p.lines):
@@ -673,6 +741,8 @@ def figure_candidates(p: ParsedWOF) -> List[dict]:
             continue
         for sentence in _SENTENCE_SPLIT.split(cleaned):
             for m in _FIGURE_RE.finditer(sentence):
+                if _hedged(sentence, m):
+                    continue
                 fig = m.group(0)
                 key = (fig, sentence.strip())
                 if key in seen:

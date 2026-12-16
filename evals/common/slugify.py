@@ -2,11 +2,11 @@
 compares an actual anchor id against an entry name.
 
 This is deliberately a TWIN of the production ``text_norm.slug`` -- NOT a reuse of it --
-because the golden response and the FC checklist require a rule the production slug
-breaks: **non-ASCII letters are preserved** (``Skjöldr Aldvarðr`` -> ``skjöldr-aldvarðr``),
-whereas ``text_norm.slug`` ASCII-folds ("skjoldr-aldvarr"). Reusing it would false-fail
-``fc.slugs.non-ascii``. The other rules match: lowercase, hyphen-join words, drop
-apostrophes/quotes, flatten parentheticals.
+because the golden response follows a rule the production slug doesn't: **non-ASCII letters
+are preserved** (``Skjöldr Aldvarðr`` -> ``skjöldr-aldvarðr``), whereas ``text_norm.slug``
+ASCII-folds ("skjoldr-aldvarr"). GBF/rubric pairing needs the golden form. FC grades either
+style as fine when used consistently, so the tolerant oracle below accepts both. The other
+rules match: lowercase, hyphen-join words, drop apostrophes/quotes, flatten parentheticals.
 
 The slug is only "as correct as the rules pinned here," so every rule is validated against
 ``output/gol-lore-full.md`` (see tests). The comparison is deliberately TOLERANT -- it
@@ -73,20 +73,31 @@ def strip_leading_article(name: str) -> str:
     return _LEADING_ARTICLE_RE.sub("", name, count=1)
 
 
+def _ascii_fold(slug: str) -> str:
+    """ASCII-transliterate a slug the way the production renderer does (NFKD, drop what
+    doesn't fold: "skjöldr-aldvarðr" -> "skjoldr-aldvarr"), re-tidying the hyphens."""
+    folded = unicodedata.normalize("NFKD", slug).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"-+", "-", folded).strip("-")
+
+
 def slug_bases(name: str) -> set:
-    """The set of acceptable slug BASES for a name: the slug of the name, and the slug of
-    the name with any leading article removed. Empty slugs are dropped."""
-    return {s for s in (slugify(name), slugify(strip_leading_article(name))) if s}
+    """The set of acceptable slug BASES for a name: the slug of the name and of the name with
+    any leading article removed -- each with its non-ASCII letters either kept (the golden
+    style) or ASCII-transliterated (the renderer's style; ``fc.slugs.non-ascii`` only asks that
+    a WOF pick one consistently). Empty slugs are dropped."""
+    bases = (slugify(name), slugify(strip_leading_article(name)))
+    return {s for b in bases for s in (b, _ascii_fold(b)) if s}
 
 
 def anchor_matches_name(anchor: str, name: str) -> bool:
     """True when ``anchor`` is a plausible golden-convention slug of ``name``.
 
     Accepts an exact base match OR a base plus a ``-N`` disambiguation suffix, for EITHER
-    the full name or the article-stripped name. This is the single tolerant slug oracle the
-    slug checks lean on; it errs toward accepting (a real slug bug -- wrong chars, uppercase,
-    a surviving apostrophe, a transliterated accent -- still fails because none of the bases
-    will match, while a merely-stylistic article/suffix difference is forgiven).
+    the full name or the article-stripped name, with non-ASCII letters kept OR transliterated.
+    This is the single tolerant slug oracle the slug checks lean on; it errs toward accepting
+    (a real slug bug -- wrong chars, uppercase, a surviving apostrophe -- still fails because
+    none of the bases will match, while a merely-stylistic article/suffix/accent-folding
+    difference is forgiven).
     """
     bases = slug_bases(name)
     if not bases:

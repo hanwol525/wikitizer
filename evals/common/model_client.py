@@ -44,6 +44,21 @@ ENV_OPENAI_API_KEY = "LLM_OPENAI_API_KEY"
 _THINKING_OFF = {"reasoning": {"enabled": False},
                  "chat_template_kwargs": {"enable_thinking": False}}
 
+# The pipeline's routing prefixes (agents.llm_client._OPENAI_PREFIXES). The eval judge is ALWAYS
+# on the OpenAI-compat path, so a prefix carries no routing info here -- but .env values are
+# naturally written in the pipeline's style, and the gateway rejects the prefixed string as an
+# invalid model ID, so it is stripped before use.
+_ROUTING_PREFIXES = ("openrouter:", "openai:")
+
+
+def strip_routing_prefix(model: str) -> str:
+    """Drop a leading ``openrouter:``/``openai:`` so a pipeline-style model value works here."""
+    for p in _ROUTING_PREFIXES:
+        if model.startswith(p):
+            return model[len(p):]
+    return model
+
+
 # A leading "<think>...</think>" block Qwen3 can still emit even with thinking nominally off.
 _THINK_BLOCK = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
 
@@ -83,9 +98,11 @@ class OpenAICompatModelClient:
                     {"role": "user", "content": user}]
         try:
             resp = self._create(messages, use_response_format=True)
-        except self._openai.BadRequestError:
-            # FIX #6: the provider rejected response_format -> retry once without it.
-            logger.warning("[REVIEW] provider rejected response_format; retrying without it")
+        except self._openai.BadRequestError as exc:
+            # FIX #6: the provider rejected response_format -> retry once without it. A 400 can
+            # also mean something else (e.g. an invalid model ID), so log the actual reason.
+            logger.warning("[REVIEW] provider returned 400 (%s); retrying without response_format",
+                           exc)
             resp = self._create(messages, use_response_format=False)
         choices = getattr(resp, "choices", None) or []
         if not choices:
@@ -112,7 +129,7 @@ def build_model_client(env=None, prefix: str = "FC",
         return None
     env_model = f"WIKITIZER_{prefix}_MODEL"
     env_temperature = f"WIKITIZER_{prefix}_TEMPERATURE"
-    model = env.get(env_model) or default_model or DEFAULT_MODEL
+    model = strip_routing_prefix(env.get(env_model) or default_model or DEFAULT_MODEL)
     raw_temp = env.get(env_temperature)
     try:
         temperature = float(raw_temp) if raw_temp else DEFAULT_TEMPERATURE

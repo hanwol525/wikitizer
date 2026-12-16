@@ -228,7 +228,10 @@ class Orchestrator:
                                 player_map=config.player_map)
         # The prose agent runs AFTER reconcile/carve to polish bodies + descriptions.
         pr_client, pr_model = self._resolver.resolve("PROSE")
-        prose_agent = ProseAgent(client=pr_client, model=pr_model, cache=self.cache)
+        # max_workers fans the prose batches out too: a thinking model can take minutes
+        # per batch, and prose runs after extraction, so the two never overlap.
+        prose_agent = ProseAgent(client=pr_client, model=pr_model,
+                                 max_workers=config.max_workers, cache=self.cache)
         return noise_filter, extractors, reconciler, prose_agent
 
     def run(self, files, config: PipelineConfig, exclude_sources=None) -> "WikiOutput":

@@ -5,9 +5,23 @@ behavior is exercised. We verify the translation both ways -- the Anthropic-form
 (system block-list + user turns, cache_control dropped) becomes OpenAI chat messages, and the
 OpenAI response (`.choices[0].message.content`) is wrapped back into the Anthropic
 `.content[].text` shape base.py reads.
+
+Also here: `sends_temperature` (which models get a custom temperature), the RECONCILE
+default pin, and BaseAgent driven end to end through the wrapper.
 """
 
-from agents.llm_client import AnthropicCompatClient, _flatten_system
+import logging
+
+import pytest
+
+from agents.base import BaseAgent
+from agents.llm_client import (
+    AnthropicCompatClient,
+    DEFAULT_MODELS,
+    _flatten_system,
+    sends_temperature,
+)
+from tests.fixtures.openai_stream import as_stream
 
 
 # --- fake OpenAI inner client ---------------------------------------------- #
@@ -33,7 +47,7 @@ class _Completions:
 
     def create(self, **kwargs):
         self.calls.append(kwargs)
-        return _Completion(self._content)
+        return as_stream(_Completion(self._content))   # the adapter streams
 
 
 class _Chat:
@@ -110,3 +124,61 @@ def test_flatten_system_variants():
     assert _flatten_system("plain string") == "plain string"
     assert _flatten_system(None) == ""
     assert _flatten_system([{"type": "image", "text": "ignored"}]) == ""   # non-text block skipped
+
+
+# --- sends_temperature: which models get a custom temperature --------------- #
+# Hardcoded, not derived from TEMPERATURE_OK_MODELS: accidentally dropping a model from the
+# allowlist must turn this red, not quietly shrink the parametrize list.
+@pytest.mark.parametrize("model", ["claude-sonnet-4-6", "claude-haiku-4-5-20251001"])
+def test_allowlisted_claude_models_send_temperature(model):
+    assert sends_temperature(model) is True
+
+
+@pytest.mark.parametrize("model", [
+    "claude-opus-5-5",           # the RECONCILE default: any temperature is a 400
+    "claude-opus-4-8",           # 4.7 onward only take the default too
+    "claude-some-future-model",  # allowlist, not blocklist: unknown Claude -> no temperature
+])
+def test_other_claude_models_do_not_send_temperature(model):
+    assert sends_temperature(model) is False
+
+
+@pytest.mark.parametrize("model", ["deepseek/deepseek-v4.1-flash-1017", "z-ai/glm-5.2"])
+def test_non_claude_slugs_always_send_temperature(model):
+    assert sends_temperature(model) is True
+
+
+def test_reconcile_default_is_opus_5_5():
+    # The literal on purpose: test_model_resolution.py compares against the constant,
+    # so it would follow a silent default change instead of catching it.
+    assert DEFAULT_MODELS["RECONCILE"] == "claude-opus-5-5"
+
+
+# --- BaseAgent end to end through the wrapper ------------------------------- #
+def test_base_agent_over_compat_client_still_sends_temperature(caplog):
+    # A non-Claude slug must still get temperature through the wrapper; and the wrapper's response has no stop_reason, which must neither crash
+    # call_claude nor trigger its early-stop warning.
+    inner = FakeOpenAI("the answer")
+    agent = BaseAgent(client=AnthropicCompatClient(inner), model="z-ai/glm-5.2", temperature=0.2)
+    with caplog.at_level(logging.WARNING, logger="agents.base"):
+        assert agent.call_claude("SYS PROMPT", "hello there") == "the answer"
+    assert inner.chat.completions.calls[0]["temperature"] == 0.2
+    assert [r for r in caplog.records if r.name == "agents.base"] == []
+
+
+def test_base_agent_over_compat_client_omits_temperature_for_claude_models():
+    # BaseAgent leaves temperature out for a claude-* model sends_temperature rejects
+    # (e.g. openai:claude-opus-5-5 on a gateway that takes bare Claude names). The
+    # wrapper must accept that and send no temperature key, not raise TypeError.
+    inner = FakeOpenAI("the answer")
+    agent = BaseAgent(client=AnthropicCompatClient(inner), model="claude-opus-5-5")
+    assert agent.call_claude("SYS PROMPT", "hello there") == "the answer"
+    assert "temperature" not in inner.chat.completions.calls[0]
+
+
+def test_compat_create_without_temperature_omits_it():
+    inner = FakeOpenAI()
+    client = AnthropicCompatClient(inner)
+    client.messages.create(model="z-ai/glm-5.2", max_tokens=10,
+                           system=ANTHROPIC_SYSTEM, messages=USER)
+    assert "temperature" not in inner.chat.completions.calls[0]

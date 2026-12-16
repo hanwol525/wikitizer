@@ -10,6 +10,7 @@ backward-compat guarantee that an UNSET knob sends exactly today's request (no `
 import pytest
 
 from agents.llm_client import AnthropicCompatClient, _reasoning_extra_body
+from tests.fixtures.openai_stream import as_stream
 
 
 @pytest.fixture(autouse=True)
@@ -88,7 +89,7 @@ class _Completions:
 
     def create(self, **kwargs):
         self.calls.append(kwargs)
-        return _Completion("ok")
+        return as_stream(_Completion("ok"))      # the adapter streams
 
 
 class _Chat:

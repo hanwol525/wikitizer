@@ -26,7 +26,7 @@ def clean_env(monkeypatch):
 def test_default_timeout_value():
     t = _request_timeout()
     assert isinstance(t, httpx.Timeout)
-    assert t.read == DEFAULT_LLM_TIMEOUT_SECONDS   # generous read, above a full 8192-tok reply
+    assert t.read == DEFAULT_LLM_TIMEOUT_SECONDS   # longest silence between stream chunks
     assert t.connect == 10.0                       # short connect
 
 

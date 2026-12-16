@@ -46,7 +46,7 @@ pytestmark = [
 # The candidates to compare. Qwen (qwen/qwen3.8-flash) is the intended default (replacing the
 # deprecated qwen3-8b); the pinned DeepSeek is the optional drift-safe alternative for a longitudinal
 # eval. Add "qwen/qwen3-8b" here for a one-time old-vs-new comparison before it sunsets.
-_CANDIDATES = ["qwen/qwen3.8-flash", "deepseek/deepseek-v4-pro-0813"]
+_CANDIDATES = ["qwen/qwen3.8-flash-20260826", "deepseek/deepseek-v4-pro-0813"]
 # Default to the PRODUCTION vote count (DEFAULT_GBF_VOTES=5), not 3: the bake-off should judge each
 # candidate under the same self-consistency the real eval runs, and the extra votes give the fold a
 # stable strict majority on the one borderline entry (contradictions.md kriggy, at the 8B judge's

@@ -57,6 +57,18 @@ def test_build_eval_specific_default_model():
                               default_model="pinned/judge").model == "meta/other"
 
 
+def test_build_strips_pipeline_routing_prefix():
+    # .env values are written pipeline-style ("openrouter:<slug>"); the gateway rejects the
+    # prefixed string as an invalid model ID, so the eval client must send the bare slug.
+    creds = {"LLM_OPENAI_BASE_URL": "https://x", "LLM_OPENAI_API_KEY": "k"}
+    assert build_model_client({**creds, "WIKITIZER_FC_MODEL": "openrouter:qwen/qwen3.8-flash"}
+                              ).model == "qwen/qwen3.8-flash"
+    assert build_model_client({**creds, "WIKITIZER_GBF_MODEL": "openai:deepseek/x"},
+                              prefix="GBF").model == "deepseek/x"
+    assert build_model_client(creds, prefix="GBF",
+                              default_model="openrouter:pinned/judge").model == "pinned/judge"
+
+
 def test_build_tolerates_bad_temperature():
     c = build_model_client({"LLM_OPENAI_BASE_URL": "https://x", "LLM_OPENAI_API_KEY": "k",
                             "WIKITIZER_FC_TEMPERATURE": "not-a-number"})

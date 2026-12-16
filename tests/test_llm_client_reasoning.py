@@ -11,6 +11,7 @@ truncation is visible. These tests pin all four paths without any network.
 import logging
 
 from agents.llm_client import AnthropicCompatClient, _extract_text
+from tests.fixtures.openai_stream import as_stream
 
 
 # --- fakes mirroring an openai-SDK completion ------------------------------- #
@@ -44,7 +45,7 @@ class _Completions:
 
     def create(self, **kwargs):
         self.calls.append(kwargs)
-        return self._completion
+        return as_stream(self._completion)        # the adapter streams
 
 
 class _Chat:

@@ -49,7 +49,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 
 from agents.base import BaseAgent, ClaudeJSONError
-from agents.llm_client import DEFAULT_CHEAP_MODEL
+from agents.llm_client import DEFAULT_CHEAP_MODEL, DEFAULT_REPLY_MAX_TOKENS
 from models.message import Message
 
 logger = logging.getLogger(__name__)
@@ -99,6 +99,10 @@ class NoiseFilterAgent(BaseAgent):
         kwargs.setdefault("model", DEFAULT_CHEAP_MODEL)
         # Classification wants boring + repeatable, not creative.
         kwargs.setdefault("temperature", 0.0)
+        # The label rows alone are small, but if this role is routed to a thinking model
+        # (WIKITIZER_OPENAI_REASONING applies to every OpenAI-compat role) the thinking
+        # counts against max_tokens too. A ceiling, not a cost.
+        kwargs.setdefault("max_tokens", DEFAULT_REPLY_MAX_TOKENS)
         super().__init__(**kwargs)
         # Named (not in **kwargs) so it isn't forwarded to BaseAgent. Tradeoff:
         # bigger batches = fewer calls (cheaper, fewer system-prompt resends) but

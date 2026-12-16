@@ -39,6 +39,10 @@ REVIEW_PREFIX = "[REVIEW]"
 # Initials / very short names get the strict "stated-alias-only" rule (see below).
 SHORT_NAME_LEN = 3
 
+# The reply ceiling for every reconciler call (merge decisions, timeline, cross-type): room
+# for Opus's thinking plus the decision JSON. See Reconciler.__init__.
+RECONCILE_MAX_TOKENS = 64000
+
 
 # --------------------------------------------------------------------------- #
 # Pure helpers (no self, no Claude) -- these unit-test on their own, exactly
@@ -1833,9 +1837,14 @@ class Reconciler(BaseAgent):
         # max_tokens=4096 can truncate a large decision mid-JSON; a truncated reply
         # has no balanced top-level object, so all three retries re-truncate and
         # reconcile() falls through to "return everything UNMERGED" -- i.e. every
-        # duplicate in that type silently becomes its own page. Match the extractors'
-        # 8192 headroom. setdefault, so an explicit caller value still wins.
-        kwargs.setdefault("max_tokens", 8192)
+        # duplicate in that type silently becomes its own page. Newer Opus models think
+        # before answering (on Opus 5.5, the RECONCILE default, thinking can't be turned
+        # off) and thinking tokens count against max_tokens, so the budget has to cover the
+        # thinking PLUS the decision JSON -- and more thinking at a higher effort setting
+        # (WIKITIZER_RECONCILE_REASONING). Requests stream (agents/llm_client.py), so a large
+        # ceiling can't trip the HTTP timeout. It's a ceiling, not a cost (billing is per
+        # token generated). setdefault, so an explicit caller value still wins.
+        kwargs.setdefault("max_tokens", RECONCILE_MAX_TOKENS)
         super().__init__(**kwargs)
         # The declared party -> one DeclaredCharacter per PC (multi-PC: a player appears in
         # several), for the deterministic declared-merge floor (Characters only). Empty when

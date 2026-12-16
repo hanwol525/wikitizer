@@ -32,9 +32,22 @@ LLM_OPENAI_BASE_URL=https://openrouter.ai/api/v1
 LLM_OPENAI_API_KEY=<your OpenRouter key>
 ```
 
-The harness sets `WIKITIZER_EXTRACT_MODEL` (and, for an OpenAI-compat candidate,
-`WIKITIZER_OPENAI_REASONING=off`) per run itself, then restores your env — you do
-**not** flip `.env` to run the eval. The dev cache is on, so each side is paid once
+The harness sets `WIKITIZER_EXTRACT_MODEL` and `WIKITIZER_EXTRACT_REASONING` per run
+itself, then restores your env — you do **not** flip `.env` to run the eval. Each
+side's thinking setting comes from `--baseline-reasoning` / `--candidate-reasoning`
+(`off`, `default`, an effort level, or a JSON object); left unset, an OpenAI-compat
+spec runs with reasoning **off** and a Claude spec with its model default. A model
+whose reasoning is mandatory rejects `off` with a 400, so give it `default` or an
+effort level:
+
+```bash
+# today's extractor (DeepSeek, thinking off) vs Amazon Ergo (thinking is mandatory)
+python -m evals.extract_ab --logs logs/ \
+    --baseline openrouter:deepseek/deepseek-v4.1-flash-1017 \
+    --candidate openrouter:amazon/ergo-1.0-20261201 --candidate-reasoning default \
+    --report-file evals/last_report.md
+```
+ The dev cache is on, so each side is paid once
 and re-running the eval is free.
 
 **Confirm the candidate slug.** `openrouter:deepseek/deepseek-v4-flash` is a default,
@@ -74,7 +87,7 @@ already model-agnostic — no pipeline change):
 LLM_OPENAI_BASE_URL=https://openrouter.ai/api/v1
 LLM_OPENAI_API_KEY=<your OpenRouter key>
 WIKITIZER_EXTRACT_MODEL=openrouter:deepseek/deepseek-v4-flash   # confirm the slug
-WIKITIZER_OPENAI_REASONING=off
+WIKITIZER_EXTRACT_REASONING=off      # or default / an effort level for a thinking model
 ```
 
 `.env.example` already documents these variables. Model choice is per-role

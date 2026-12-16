@@ -42,8 +42,8 @@ class _Judge(BaseAdjudicator):
     irrelevant to the voting machinery under test."""
 
     def judge(self, cid, candidates, allowed, bad_label, offender_label):
-        user = "Items:\n" + "\n".join(str(c) for c in candidates)
-        return self._judge(cid, "system", user, candidates, allowed, bad_label, offender_label)
+        rows = [str(c) for c in candidates]
+        return self._judge(cid, "system", rows, candidates, allowed, bad_label, offender_label)
 
 
 # Two representative label vocabularies (mirroring FC's tbd / grouping checks).
@@ -78,6 +78,54 @@ def test_split_vote_is_decided_by_majority_and_flagged(caplog):
     assert item.status == Status.PASS
     assert "[REVIEW]" in item.evidence.detail
     assert any("[REVIEW]" in r.getMessage() for r in caplog.records)
+
+
+class SizedFake(FakeModelClient):
+    """Answers every call with one label per numbered item in the prompt -- sized to the batch."""
+
+    def __init__(self, label_for=lambda user, i: "ok"):
+        super().__init__([])
+        self.label_for = label_for
+
+    def complete(self, system, user):
+        self.calls.append((system, user))
+        n = sum(1 for line in user.splitlines() if line[:1].isdigit())
+        return verdicts(*[self.label_for(user, i) for i in range(n)])
+
+
+def test_large_candidate_sets_are_judged_in_numbered_batches():
+    # 45 candidates at batch_size 20 -> 3 batches (20/20/5), each voted `votes` times and each
+    # numbered from 1, so the judge never has to count out 45 verdicts in one reply.
+    cands = [{"name": f"E{i}", "body": "x", "lineno": i + 1} for i in range(45)]
+    fake = SizedFake()
+    item = _Judge(fake, votes=3).judge("c.tbd", cands, *_TBD)
+    assert item.status == Status.PASS
+    assert len(fake.calls) == 9
+    batch_users = [u for _, u in fake.calls[::3]]
+    assert [sum(1 for ln in u.splitlines() if ln[:1].isdigit()) for u in batch_users] == [20, 20, 5]
+    assert all(u.splitlines()[1].startswith("1. ") for u in batch_users)
+
+
+def test_batched_offenders_map_back_to_the_right_candidates():
+    # Flag only the 3rd item of the 2nd batch -> global candidate index 22 (lineno 23).
+    cands = [{"name": f"E{i}", "body": "x", "lineno": i + 1} for i in range(25)]
+    fake = SizedFake(lambda user, i: "stub_needs_tbd" if ("E22" in user and i == 2) else "ok")
+    item = _Judge(fake, votes=3).judge("c.tbd", cands, *_TBD)
+    assert item.status == Status.FAIL
+    assert item.evidence.lines == [23] and item.evidence.found == "E22"
+
+
+def test_one_unparseable_batch_fails_closed_and_names_its_lines():
+    cands = [{"name": f"E{i}", "body": "x", "lineno": i + 1} for i in range(25)]
+
+    class SecondBatchBroken(SizedFake):
+        def complete(self, system, user):
+            return "not json" if "E20" in user else super().complete(system, user)
+
+    item = _Judge(SecondBatchBroken(), votes=3).judge("c.tbd", cands, *_TBD)
+    assert item.status == Status.FAIL
+    assert "[REVIEW]" in item.evidence.detail and "1 of 2 batch" in item.evidence.detail
+    assert item.evidence.lines == list(range(21, 26))
 
 
 def test_unknown_labels_ignored_then_fail_closed_when_all_unknown():
@@ -121,3 +169,51 @@ def test_fold_bool_tie_resolves_false():
     votes = [[{"flag": True}], [{"flag": False}]]                # 1 vs 1 tie
     majority, split = BaseAdjudicator._fold_bool(votes, 0, "flag")
     assert majority is False and split is True                   # tie -> strict False, flagged split
+
+
+# --- batched record voting (_vote_record_batches / _per_item_votes) ------------- #
+
+def records(*objs):
+    return json.dumps({"results": list(objs)})
+
+
+def test_record_batches_small_set_is_one_call_with_the_unbatched_prompt():
+    for base, expected in ((1, "HEAD\n1. a\n2. b\nTAIL"), (0, "HEAD\n0. a\n1. b\nTAIL")):
+        fake = FakeModelClient([records({"x": True}, {"x": True})])
+        batches = BaseAdjudicator(fake, votes=1)._vote_record_batches(
+            "sys", ["a", "b"], head="HEAD\n", tail="\nTAIL", base=base)
+        assert [(b.start, b.stop) for b in batches] == [(0, 2)]
+        assert len(fake.calls) == 1 and fake.calls[0][1] == expected
+
+
+def test_record_batches_restart_numbering_and_repeat_the_context():
+    rows = [f"r{i}" for i in range(45)]
+    fake = FakeModelClient([records(*[{"x": True}] * 20), records(*[{"x": True}] * 20),
+                            records(*[{"x": True}] * 5)])
+    batches = BaseAdjudicator(fake, votes=1)._vote_record_batches(
+        "sys", rows, head="CONTEXT\n", tail="\nEND")
+    assert [(b.start, b.stop) for b in batches] == [(0, 20), (20, 40), (40, 45)]
+    prompts = [u for _s, u in fake.calls]
+    assert prompts[1].startswith("CONTEXT\n1. r20\n") and prompts[2].startswith("CONTEXT\n1. r40\n")
+    assert all(p.endswith("\nEND") for p in prompts)
+    assert "21." not in prompts[1] and "6." not in prompts[2]      # positions are batch-local
+
+
+def test_record_batches_abstain_and_fail_closed_per_batch(caplog):
+    adj = BaseAdjudicator(FakeModelClient([
+        records({"x": True}),                       # batch 1: wrong length (1 != 2) -> abstain
+        records({"x": True}, {"x": False}),
+        records({"x": True}, {"x": False}),
+        "junk", "{}", "also junk",                  # batch 2: every vote malformed -> None
+    ]), votes=3)
+    adj.batch_size = 2
+    caplog.set_level(logging.INFO, logger="evals.common.adjudicator")
+    batches = adj._vote_record_batches("sys", ["a", "b", "c", "d"], label="demo check")
+    assert len(batches[0].votes) == 2 and batches[1].votes is None
+    per_item = adj._per_item_votes(batches)
+    assert [k for _v, k in per_item] == [0, 1, 0, 1]
+    assert per_item[0][0] is batches[0].votes and per_item[2][0] is None
+    messages = [r.getMessage() for r in caplog.records]
+    assert "demo check: 4 item(s) in 2 batch(es) (2/2)" in messages
+    assert any("[REVIEW] demo check: no parseable verdicts for batch 2 of 2 (items 3-4)" in m
+               for m in messages)

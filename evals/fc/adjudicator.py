@@ -38,11 +38,14 @@ TILDE_SYSTEM = (
     "You are grading the FORMATTING of a fantasy-wiki markdown file. "
     "Each item is a numeric figure and the sentence it appears in. For each item decide "
     "exactly one label:\n"
-    "  approximate_unmarked = the figure is an ESTIMATE or rough/approximate date (e.g. "
-    "'about 200 years ago', 'roughly 40', 'around 120') that SHOULD be marked with a leading "
-    "tilde '~' but is not.\n"
+    "  approximate_unmarked = the figure is an ESTIMATE or rough/approximate value that is "
+    "given BARE, with NOTHING signalling that it is approximate -- no leading tilde '~' and no "
+    "hedge word.\n"
     "  exact_ok = the figure is EXACT/precise (a stated year, an exact count or quantity, an "
-    "identifier) and is fine WITHOUT a tilde.\n"
+    "identifier, a range of stated years), OR it is approximate but ALREADY signalled as such "
+    "-- by a '~' or by a hedge word such as 'about', 'around', 'roughly', 'approximately', "
+    "'nearly', 'some', 'or so'. Either way it needs no change.\n"
+    "When unsure, choose exact_ok.\n"
     'Output ONLY JSON: {"verdicts": ["approximate_unmarked" or "exact_ok", ...]} one per '
     "item, in order. No prose."
 )
@@ -80,21 +83,19 @@ class Adjudicator(BaseAdjudicator):
             # mechanical checks' "nothing applies" convention rather than inflating pass.
             return self._model_item(GROUPING_ID, Status.NA,
                                     Evidence(lines=[], detail="no anchorless entry-level headings to judge"))
-        rows = [f"{i + 1}. label: {c['label']!r} | entries beneath: "
+        rows = [f"label: {c['label']!r} | entries beneath: "
                 f"{', '.join(c['entries_beneath']) or '(none)'}"
-                for i, c in enumerate(candidates)]
-        user = "Items:\n" + "\n".join(rows)
-        return self._judge(GROUPING_ID, GROUPING_SYSTEM, user, candidates,
+                for c in candidates]
+        return self._judge(GROUPING_ID, GROUPING_SYSTEM, rows, candidates,
                            {"group_label", "missing_anchor"}, "missing_anchor", "missing_anchor")
 
     def judge_approx_tilde(self, candidates: List[dict]) -> Item:
         if not candidates:
             return self._model_item(TILDE_ID, Status.NA,
                                     Evidence(lines=[], detail="no numeric figures to check"))
-        rows = [f"{i + 1}. figure: {c['figure']!r} | sentence: {_clip(c['sentence'], 200)!r}"
-                for i, c in enumerate(candidates)]
-        user = "Items:\n" + "\n".join(rows)
-        return self._judge(TILDE_ID, TILDE_SYSTEM, user, candidates,
+        rows = [f"figure: {c['figure']!r} | sentence: {_clip(c['sentence'], 200)!r}"
+                for c in candidates]
+        return self._judge(TILDE_ID, TILDE_SYSTEM, rows, candidates,
                            {"approximate_unmarked", "exact_ok"}, "approximate_unmarked",
                            "approximate_unmarked")
 
@@ -102,8 +103,6 @@ class Adjudicator(BaseAdjudicator):
         if not candidates:
             return self._model_item(TBD_ID, Status.NA,
                                     Evidence(lines=[], detail="no entries to check"))
-        rows = [f"{i + 1}. name: {c['name']!r} | body: {_clip(c['body'])!r}"
-                for i, c in enumerate(candidates)]
-        user = "Items:\n" + "\n".join(rows)
-        return self._judge(TBD_ID, TBD_SYSTEM, user, candidates,
+        rows = [f"name: {c['name']!r} | body: {_clip(c['body'])!r}" for c in candidates]
+        return self._judge(TBD_ID, TBD_SYSTEM, rows, candidates,
                            {"stub_needs_tbd", "ok"}, "stub_needs_tbd", "stub_needs_tbd")
