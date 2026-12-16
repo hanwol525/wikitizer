@@ -23,7 +23,7 @@ model never sees raw markdown. Python does the narrowing:
   body, and (for sourcing) **only the quotes an entry itself cites**.
 - **`adjudicator.py`** judges each criterion over those candidates with a tight single-purpose
   prompt, forced JSON, and self-consistency voting (majority over odd `--votes`; a wrong-length
-  reply is discarded as an abstain, an all-malformed set fails closed with `[REVIEW]`, a split
+  reply is discarded as an abstain, an all-malformed batch fails closed with `[REVIEW]`, a split
   vote resolves toward the strict label + `[REVIEW]`).
 - The model returns **indices** (which WOF section / which entry) and booleans; Python resolves
   the indices back to objects and assembles the items — a fuzzy name the model returns never has
@@ -31,9 +31,15 @@ model never sees raw markdown. Python does the narrowing:
   fails closed), and a `present: true` whose `match` isn't a valid index FAILs with `[REVIEW]`
   rather than passing with nothing mapped.
 
-**Per-entity items** (not per-criterion): a category is batched into one call and the model
-returns a verdict per required entity. Player characters get **two** items each (`pc-stated` +
-`pc-marked`).
+**Per-entity items** (not per-criterion): the model returns a verdict per required entity, and a
+category's required entities are judged in **batches of 20** (one call per batch, each voted on
+its own). Every batch sees the section's whole entry list, so a returned `match` still points into
+it, and each batch numbers its own required rows from 1. A small judge asked for dozens of answers
+in one reply miscounts, and a wrong-length reply is discarded, so one bad count used to fail a
+whole category; now it fails closed for its own batch only. The log shows the split, e.g.
+`rubric presence locations: 53 item(s) in 3 batch(es) (20/20/13)`, and names any failed batch.
+Section and PC checks are batched the same way. Player characters get **two** items each
+(`pc-stated` + `pc-marked`).
 
 ## The result contract
 
@@ -73,7 +79,10 @@ and (all optional, swappable) `WIKITIZER_RUBRIC_MODEL`, `WIKITIZER_RUBRIC_TEMPER
 
 **Sourcing** feeds the model only an entity's **own cited quotes** and demands a supporting span:
 present + backed → pass; present + cites-but-unsupported → fail; present + cites-nothing → fail
-(no call); **absent → `na`** (its presence item already failed — don't double-penalize).
+(no call); **absent → `na`** (its presence item already failed — don't double-penalize). Each
+quote is sent **whole** (flattened to one line, never cut): a quote is the evidence itself, and a
+cut can drop the very words that back the claim, even the entity's own name. Sourcing is one
+entity per call, so prompts stay small.
 
 **Skipped path:** with `--no-model`, or when the OpenAI-compat credentials are absent, every
 criterion is emitted as `skipped` and `complete` is `false` (both sub-scores `0/0`).

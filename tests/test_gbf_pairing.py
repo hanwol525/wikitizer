@@ -177,3 +177,83 @@ def test_wof_id_to_slug_maps_matched_pairs():
     for w, slug in zip(pm.matched, pm.gold_slugs):
         if w is not None:
             assert id_to_slug[id(w)] == slug
+
+
+_KRIGGY_WOF = ("# The Lore\n\n## Locations\n\n### <a id=\"aldenburg\"></a>Aldenburg\n\nA town.\n\n"
+               "## Characters\n\n### <a id=\"kriggy\"></a>Kriggy\n\nThe prince incognito.\n")
+
+
+def test_residual_prompt_is_pinned():
+    # Pinned before batching: a residual of 20 or fewer must still send exactly this prompt.
+    fake = FakeModelClient([R({"gold_index": 0, "wof_index": 0}, {"gold_index": 1, "wof_index": None})])
+    pair(parse_wof(_KRIGGY_WOF), parse_wof(_GOLD), GbfAdjudicator(fake, votes=1))
+    assert fake.calls[0][1] == (
+        "GOLD entries (unmatched):\n0. Kriggius Krieger  ::  The lost prince, also called Kriggy.\n"
+        "1. Old Maggie  ::  A hedge witch.\n\nWOF entries (unmatched):\n0. Kriggy  ::  The prince "
+        "incognito.\n\nFor each GOLD entry, give the 0-based WOF index of the SAME entity, or null.")
+
+
+# --- batched residual pairing ---------------------------------------------------- #
+# Gold and WOF names differ, so nothing locks and all three go to the model residual.
+_ABC_GOLD = ("# Gold\n\n## Locations\n\n### <a id=\"a\"></a>Alpha\n\nFirst.\n\n"
+             "### <a id=\"b\"></a>Bravo\n\nSecond.\n\n### <a id=\"c\"></a>Charlie\n\nThird.\n")
+_ABC_WOF = ("# WOF\n\n## Locations\n\n### <a id=\"x\"></a>Alfa\n\nOne.\n\n"
+            "### <a id=\"y\"></a>Brava\n\nTwo.\n\n### <a id=\"z\"></a>Charly\n\nThree.\n")
+
+
+def _batched_pair(replies, batch_size, votes=1):
+    fake = FakeModelClient(replies)
+    adj = GbfAdjudicator(fake, votes=votes)
+    adj.batch_size = batch_size
+    gold, wof = parse_wof(_ABC_GOLD), parse_wof(_ABC_WOF)
+    return pair(wof, gold, adj), fake
+
+
+def _names(pm):
+    return [m.name if m is not None else None for m in pm.matched]
+
+
+def test_batched_residual_numbers_gold_per_batch_and_keeps_wof_global():
+    pm, fake = _batched_pair([R({"gold_index": 0, "wof_index": 0}, {"gold_index": 1, "wof_index": 1}),
+                              R({"gold_index": 0, "wof_index": 2})], batch_size=2)
+    assert _names(pm) == ["Alfa", "Brava", "Charly"]
+    second = fake.calls[1][1]
+    assert second.startswith("GOLD entries (unmatched):\n0. Charlie  ::  Third.\n\n")
+    assert "0. Alfa" in second and "2. Charly" in second          # the whole WOF list, global indices
+    assert pm.failed_indices == () and pm.contested_indices == () and not pm.residual_failed
+
+
+def test_batched_gold_index_is_batch_local_with_positional_fallback():
+    pm, _ = _batched_pair([R({"gold_index": 1, "wof_index": 1}, {"gold_index": 0, "wof_index": 0}),
+                           R({"gold_index": 5, "wof_index": 2})],   # 5 is out of range -> position 0
+                          batch_size=2)
+    assert _names(pm) == ["Alfa", "Brava", "Charly"]
+
+
+def test_one_failed_batch_skips_only_its_own_gold_entries():
+    pm, _ = _batched_pair([R({"gold_index": 0, "wof_index": 0}, {"gold_index": 1, "wof_index": 1}),
+                           "not parseable"], batch_size=2)
+    assert _names(pm) == ["Alfa", "Brava", None]                  # batch 1's pairs are kept
+    assert pm.failed_indices == (2,) and pm.residual_failed is True
+    assert pm.residual_indices == (0, 1, 2)                       # still "sent to the model"
+
+
+def test_total_failure_marks_every_residual_entry_failed():
+    pm, _ = _batched_pair(["junk", "junk"], batch_size=2)
+    assert pm.failed_indices == pm.residual_indices == (0, 1, 2)
+    assert pm.residual_failed is True and _names(pm) == [None, None, None]
+
+
+def test_cross_batch_conflict_marks_the_loser_contested():
+    pm, _ = _batched_pair([R({"gold_index": 0, "wof_index": 0}), R({"gold_index": 0, "wof_index": 0}),
+                           R({"gold_index": 0, "wof_index": None})], batch_size=1)
+    assert _names(pm) == ["Alfa", None, None]                     # first match wins
+    assert pm.contested_indices == (1,)                           # Bravo lost Alfa across batches
+    assert pm.failed_indices == () and pm.residual_failed is False
+
+
+def test_same_batch_conflict_behaves_as_before():
+    pm, _ = _batched_pair([R({"gold_index": 0, "wof_index": 0}, {"gold_index": 1, "wof_index": 0},
+                             {"gold_index": 2, "wof_index": None})], batch_size=20)
+    assert _names(pm) == ["Alfa", None, None]
+    assert pm.contested_indices == () and pm.failed_indices == ()  # plain unmatched -> na

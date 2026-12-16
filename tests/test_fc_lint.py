@@ -85,17 +85,85 @@ def test_sections_consistent_depth():
     assert it(bad, L.check_sections_consistent_depth).status.value in ("fail", "partial")
 
 
+# An untitled WOF with `##` sections, `###` entries, and NO `---` rules anywhere -- the shape
+# the real renderer emits. (Regression: with no HRs the check used to grade the first N
+# headings in the file, i.e. the `###` ENTRIES, as if they were sections.)
+UNTITLED_NO_HR = """\
+## Locations
+
+### <a id="alpha"></a>Alpha
+
+Alpha is near [Beta](#beta).[^1]
+
+### <a id="beta"></a>Beta
+
+Beta is a place.[^1]
+
+### <a id="gamma"></a>Gamma
+
+Gamma is a place.[^1]
+
+## History
+
+- <a id="founding"></a>**Founding** — 200 years ago. It happened.[^1]
+
+## Footnotes
+
+[^1]: `q` — Matt, log.txt
+"""
+
+
+def test_sections_consistent_depth_untitled_no_hr_passes():
+    item = it(UNTITLED_NO_HR, L.check_sections_consistent_depth)
+    assert item.status.value == "pass", item.evidence
+
+
+def test_sections_deeper_than_one_below_title_pass_when_consistent():
+    # `#` title, sections at `###`, entries at `####`: more than one level below the title,
+    # but every section sits at the SAME level -- consistent, so it passes (as does entry depth).
+    deep = (GOOD.replace("### <a id", "#### <a id")
+                .replace("## Locations", "### Locations")
+                .replace("## Footnotes", "### Footnotes"))
+    p = parse_wof(deep)
+    assert (p.section_level, p.entry_level) == (3, 4)
+    assert [s.title for s in p.sections] == ["Locations", "Footnotes"]
+    assert st(deep, L.check_sections_consistent_depth) == "pass"
+    assert st(deep, L.check_entries_depth) == "pass"
+    assert st(deep, L.check_fndef_collected) == "pass"
+
+
 def test_sections_no_anchor():
     assert st(GOOD, L.check_sections_no_anchor) == "pass"
     bad = GOOD.replace("## Locations", '## <a id="locations"></a>Locations')
     assert it(bad, L.check_sections_no_anchor).status.value in ("fail", "partial")
 
 
+_THREE_SECTIONS = GOOD.replace(
+    "---\n\n## Footnotes",
+    "---\n\n## History\n\n- <a id=\"ev\"></a>**Event** — it happened.[^1]\n\n---\n\n## Footnotes",
+)
+
+
 def test_layout_hr_separators():
     assert st(GOOD, L.check_layout_hr) == "pass"
-    # Drop the rule before Footnotes.
-    bad = GOOD.replace("\n---\n\n## Footnotes", "\n\n## Footnotes")
-    assert it(bad, L.check_layout_hr).status.value in ("fail", "partial")
+    assert st(_THREE_SECTIONS, L.check_layout_hr) == "pass"          # --- at every boundary
+    # A MIX is the failure: drop the rule before Footnotes but keep the one before History.
+    mixed = _THREE_SECTIONS.replace("\n---\n\n## Footnotes", "\n\n## Footnotes")
+    item = it(mixed, L.check_layout_hr)
+    assert item.status.value in ("fail", "partial")
+    assert item.evidence.found == "1 with, 1 without"
+
+
+def test_layout_hr_none_at_all_is_consistent_and_passes():
+    # Using NO `---` anywhere is a consistent style choice, not a failure.
+    assert st(UNTITLED_NO_HR, L.check_layout_hr) == "pass"
+    no_rules = _THREE_SECTIONS.replace("\n---\n", "\n")
+    assert "---" not in no_rules
+    assert st(no_rules, L.check_layout_hr) == "pass"
+
+
+def test_layout_hr_single_section_is_na():
+    assert st(NO_TITLE, L.check_layout_hr) == "na"
 
 
 # --- entries ---------------------------------------------------------------- #
@@ -194,8 +262,13 @@ def test_slugs_non_ascii():
     assert st(GOOD, L.check_slugs_non_ascii) == "na"       # no non-ASCII names in GOOD
     ok = GOOD.replace('<a id="alpha"></a>Alpha', '<a id="skjöldr"></a>Skjöldr')
     assert st(ok, L.check_slugs_non_ascii) == "pass"
-    bad = GOOD.replace('<a id="alpha"></a>Alpha', '<a id="skjoldr"></a>Skjöldr')
-    assert it(bad, L.check_slugs_non_ascii).status.value in ("fail", "partial")
+    # Consistently transliterating to ASCII is ALSO a valid style -> pass.
+    folded = GOOD.replace('<a id="alpha"></a>Alpha', '<a id="skjoldr"></a>Skjöldr')
+    assert st(folded, L.check_slugs_non_ascii) == "pass"
+    # Only a MIX of the two styles fails.
+    mixed = (GOOD.replace('<a id="alpha"></a>Alpha', '<a id="skjoldr"></a>Skjöldr')
+                 .replace('<a id="beta"></a>Beta', '<a id="aldvarðr"></a>Aldvarðr'))
+    assert it(mixed, L.check_slugs_non_ascii).status.value in ("fail", "partial")
 
 
 def test_slugs_disambiguation():
@@ -228,6 +301,15 @@ A body.[^1]
 [^1]: `q` — Matt, log.txt
 """
     assert st(clash, L.check_slugs_disambiguation) == "pass"
+    # Keeping the leading article in the slug ("the-citadel" / "the-citadel-2") is just as
+    # disambiguated -- the golden itself both keeps and drops the article.
+    kept_article = (clash.replace('id="citadel"', 'id="the-citadel"')
+                         .replace('id="citadel-2"', 'id="the-citadel-2"'))
+    assert st(kept_article, L.check_slugs_disambiguation) == "pass"
+    # Two distinct but UNSUFFIXED anchors are not -N disambiguation.
+    no_suffix = (clash.replace('id="citadel"', 'id="the-citadel"')
+                      .replace('id="citadel-2"', 'id="citadel"'))
+    assert st(no_suffix, L.check_slugs_disambiguation) in ("fail", "partial")
 
 
 # --- cross-links ------------------------------------------------------------ #
@@ -259,6 +341,21 @@ def test_list_anchor_bold_na_pass_fail():
     assert st(ok, L.check_list_anchor_bold) == "pass"
     bad = _with_history("- <a id=\"the-founding\"></a>The Founding — no bold.[^1]")
     assert it(bad, L.check_list_anchor_bold).status.value in ("fail", "partial")
+
+
+def test_list_anchor_bold_anchor_optional_but_must_lead():
+    # An anchorless bullet that still opens with the **bold** name is fine (the renderer
+    # withholds anchors from entries nothing links to; the anchor is invisible when rendered).
+    mixed = _with_history(
+        "- <a id=\"the-founding\"></a>**The Founding** — it happened.[^1]\n"
+        "- **The War Between Two Very Long-Named Houses** — later.[^1]")
+    assert st(mixed, L.check_list_anchor_bold) == "pass"
+    # But an anchor that exists must LEAD the name, not trail it.
+    trailing = _with_history("- **The Founding** <a id=\"the-founding\"></a>— it happened.[^1]")
+    assert it(trailing, L.check_list_anchor_bold).status.value in ("fail", "partial")
+    # And a bullet with neither an anchor nor a bold name still fails.
+    plain = _with_history("- The Founding — it happened.[^1]")
+    assert it(plain, L.check_list_anchor_bold).status.value in ("fail", "partial")
 
 
 # --- footnote refs ---------------------------------------------------------- #
@@ -354,7 +451,7 @@ sub
 
 ### <a id="krieger-imperium-2"></a>Realm
 
-It rose about 200 years ago.[^1] See [Realm](#krieger-imperium-2).
+It rose 200 years ago.[^1] See [Realm](#krieger-imperium-2).
 
 ---
 
@@ -367,6 +464,23 @@ It rose about 200 years ago.[^1] See [Realm](#krieger-imperium-2).
     assert "200" in all_figs
     assert "1" not in all_figs        # the [^1] ref was stripped
     assert "2" not in all_figs        # the slug digit was stripped
+
+
+def test_figure_candidates_skip_figures_hedged_in_words():
+    # "around 40" / "about 200" / "50 or so" / "~12" already signal approximation -> not
+    # candidates; only the bare figure is left for the judge.
+    text = """\
+## History
+
+- <a id="a"></a>**A** — Around 40 years ago. It took about 200 days and 50 or so ships.[^1]
+- <a id="b"></a>**B** — ~12 years ago. It cost 7000 gold.[^1]
+
+## Footnotes
+
+[^1]: `q` — Matt, log.txt
+"""
+    figs = {f["figure"] for f in L.figure_candidates(parse_wof(text))}
+    assert figs == {"7000"}
 
 
 def test_tbd_candidates_one_per_entry():

@@ -193,3 +193,61 @@ def test_non_ascii_entity_slug_builds_valid_id_and_schema():
     schema = json.loads((Path(__file__).resolve().parent.parent / "gbf-result.schema.json")
                         .read_text(encoding="utf-8"))
     jsonschema.validate(json.loads(result_to_json(result)), schema)
+
+
+# --- batched residual pairing in a full grade -------------------------------------- #
+# Aldenburg and Citadel are renamed, so both go to the residual; the History events still lock.
+_RENAMED_WOF = ("# WOF\n\n## Locations\n\n### <a id=\"aldenborg\"></a>Aldenborg\n\nA northern town.\n\n"
+                "### <a id=\"old-citadel\"></a>The Old Citadel\n\nAn old fortress.\n\n"
+                "## History\n\n- <a id=\"ev-a\"></a>**Event A** — the first age.\n"
+                "- <a id=\"ev-b\"></a>**Event B** — the second age.\n")
+
+
+class PairByGoldFake(RoutingFake):
+    """Answers each one-row residual batch by the gold entry it names; faithfulness as RoutingFake."""
+
+    def __init__(self, pair_by_gold, **kw):
+        super().__init__(**kw)
+        self.pair_by_gold = pair_by_gold
+
+    def complete(self, system, user):
+        if "GOLD entries (unmatched)" in user:
+            self.calls.append((system, user))
+            for name, reply in self.pair_by_gold.items():
+                if f"\n0. {name}  ::" in user:
+                    return reply
+            return "unrouted"
+        return super().complete(system, user)
+
+
+def _one_row(wof_index):
+    return json.dumps({"results": [{"gold_index": 0, "wof_index": wof_index}]})
+
+
+def test_failed_residual_batch_skips_only_its_entry_and_ordering(monkeypatch):
+    from evals.gbf.adjudicator import GbfAdjudicator
+    monkeypatch.setattr(GbfAdjudicator, "batch_size", 1)
+    fake = PairByGoldFake({"Aldenburg": _one_row(0), "Citadel": "no json at all"})
+    result = grade(_RENAMED_WOF, "wof.md", parse_wof(_GOLD), _RANKS, votes=1, model_client=fake, now=_NOW)
+    items = _by_id(result)
+    assert items["gbf.faithfulness.aldenburg"].status == Status.PASS     # its batch parsed
+    assert items["gbf.faithfulness.citadel"].status == Status.SKIPPED
+    assert "pairing errored" in items["gbf.faithfulness.citadel"].evidence.detail
+    assert items["gbf.faithfulness.ev-a"].status == Status.PASS
+    assert items["gbf.ordering"].status == Status.SKIPPED                # residual_failed -> no map
+    assert result.summary.complete is False
+
+
+def test_contested_entry_is_skipped_but_ordering_still_runs(monkeypatch):
+    from evals.gbf.adjudicator import GbfAdjudicator
+    monkeypatch.setattr(GbfAdjudicator, "batch_size", 1)
+    # Both renamed locations claim WOF #0 (Aldenborg) from different batches: Aldenburg keeps it.
+    fake = PairByGoldFake({"Aldenburg": _one_row(0), "Citadel": _one_row(0)})
+    result = grade(_RENAMED_WOF, "wof.md", parse_wof(_GOLD), _RANKS, votes=1, model_client=fake, now=_NOW)
+    items = _by_id(result)
+    assert items["gbf.faithfulness.aldenburg"].status == Status.PASS
+    citadel = items["gbf.faithfulness.citadel"]
+    assert citadel.status == Status.SKIPPED                               # not a false na
+    assert "[REVIEW]" in citadel.evidence.detail and "another pairing batch" in citadel.evidence.detail
+    assert items["gbf.ordering"].status == Status.PASS                    # contested alone: still judged
+    assert result.summary.complete is False

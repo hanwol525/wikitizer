@@ -3,8 +3,9 @@
 Two model methods, each over a tiny ``ParsedWOF``-narrowed candidate set (never raw markdown, never
 the whole file):
 
-  * ``pair_residual`` -- match the entries Python couldn't confidently lock, over the record-voting
-    engine promoted to ``BaseAdjudicator`` (``_vote_records`` -> ``pair.majority_index``).
+  * ``pair_residual`` -- match the entries Python couldn't confidently lock, over the shared
+    record-voting engine, the gold rows in batches of ``batch_size``
+    (``_vote_record_batches`` -> ``pair.majority_index`` per batch).
   * ``judge_faithfulness`` -- ONE gold/WOF pair per call, voted (default 5x, the fuzziest judgment;
     never batched -- batching invites the exhaustive-context degradation we design around). The reply
     is claim-level (``affirmed``/``contradicted``/``omitted`` per gold claim + WOF-only ``extra``),
@@ -21,7 +22,7 @@ from typing import Dict, List, Optional
 
 from evals.common.adjudicator import BaseAdjudicator, _safe_parse
 from evals.common.models import Engine, Evidence, Item, Status
-from evals.gbf.pair import gold_slug, majority_index
+from evals.gbf.pair import ResidualPairingError, gold_slug, majority_index
 
 logger = logging.getLogger("evals.gbf.adjudicator")
 
@@ -100,35 +101,49 @@ class GbfAdjudicator(BaseAdjudicator):
     # --- residual pairing --------------------------------------------------- #
 
     def pair_residual(self, gold_residual, wof_residual) -> Dict[int, Optional[int]]:
-        """One voted call. Returns ``{gold_local_index: wof_local_index or None}`` over the residual
-        gold list (indices are 0-based into the lists passed in). Empty residual on either side ->
-        no call, all ``None``."""
+        """Voted, the gold rows in batches of ``batch_size``. Returns ``{gold_local_index:
+        wof_local_index or None}`` over the residual gold list (indices are 0-based into the lists
+        passed in). Every batch numbers its gold rows from 0 and repeats the WHOLE WOF residual as
+        context, so ``wof_index`` stays global and only ``gold_index`` is batch-local; each batch's
+        majority is shifted back to global gold indices. Empty residual on either side -> no call,
+        all ``None``.
+
+        A batch whose every vote is unparseable or wrong-length is an infra/parse failure, NOT a
+        considered "no match": if any batch fails this raises ``ResidualPairingError`` carrying the
+        mapping from the batches that DID parse plus the failed local indices, so ``pair()`` keeps
+        the good pairs and the runner skips only the failed batch's entries (never a false na on a
+        "complete" run). A genuine model-said-no-match is a valid vote with ``wof_index=null`` ->
+        majority None -> left unmatched -> na; that path is unaffected."""
         n = len(gold_residual)
         if n == 0 or not wof_residual:
             return {i: None for i in range(n)}
-        g_rows = "\n".join(f"{i}. {e.name}  ::  {_clip(_body(e), _SNIPPET_CLIP)}"
-                           for i, e in enumerate(gold_residual))
+        g_rows = [f"{e.name}  ::  {_clip(_body(e), _SNIPPET_CLIP)}" for e in gold_residual]
         w_rows = "\n".join(f"{j}. {e.name}  ::  {_clip(_body(e), _SNIPPET_CLIP)}"
                            for j, e in enumerate(wof_residual))
-        user = (f"GOLD entries (unmatched):\n{g_rows}\n\nWOF entries (unmatched):\n{w_rows}\n\n"
+        tail = (f"\n\nWOF entries (unmatched):\n{w_rows}\n\n"
                 "For each GOLD entry, give the 0-based WOF index of the SAME entity, or null.")
-        votes = self._vote_records(PAIR_SYSTEM, user, n)
-        if votes is None:
-            # ALL votes were unparseable/wrong-length -- an infra/parse failure, NOT a considered
-            # "no match". Raise so pair()'s degrade wrap sets residual_failed=True and the runner
-            # marks these entries SKIPPED (we couldn't judge), never a false na on a "complete" run.
-            # (A genuine model-said-no-match is a valid vote with wof_index=null -> majority None ->
-            # left unmatched -> na; that path is unaffected.)
-            raise RuntimeError("residual pairing: no parseable verdicts across all votes")
-        mapping_votes: List[Dict[int, Optional[int]]] = []
-        for v in votes:
-            d: Dict[int, Optional[int]] = {}
-            for pos, rec in enumerate(v):
-                gi = rec.get("gold_index")
-                gi = gi if (type(gi) is int and 0 <= gi < n) else pos   # explicit index, else position
-                d[gi] = rec.get("wof_index")
-            mapping_votes.append(d)
-        return majority_index(mapping_votes, n)
+        batches = self._vote_record_batches(PAIR_SYSTEM, g_rows, head="GOLD entries (unmatched):\n",
+                                            tail=tail, base=0, label="gbf residual pairing")
+        mapping: Dict[int, Optional[int]] = {}
+        failed: List[int] = []
+        for b in batches:
+            k = b.stop - b.start
+            if b.votes is None:
+                failed.extend(range(b.start, b.stop))
+                continue
+            mapping_votes: List[Dict[int, Optional[int]]] = []
+            for v in b.votes:
+                d: Dict[int, Optional[int]] = {}
+                for pos, rec in enumerate(v):
+                    gi = rec.get("gold_index")
+                    gi = gi if (type(gi) is int and 0 <= gi < k) else pos   # batch-local index, else position
+                    d[gi] = rec.get("wof_index")
+                mapping_votes.append(d)
+            for local, wof_index in majority_index(mapping_votes, k, offset=b.start).items():
+                mapping[b.start + local] = wof_index
+        if failed:
+            raise ResidualPairingError(mapping, failed)
+        return mapping
 
     # --- faithfulness ------------------------------------------------------- #
 

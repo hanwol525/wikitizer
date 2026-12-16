@@ -24,7 +24,26 @@ The JSON prints to stdout (and to `--out` when given); progress + `[REVIEW]` log
   voting engine `BaseAdjudicator` in `evals/common/adjudicator.py`) on a *tiny
   pre-extracted candidate set* (the model never sees the whole file): `fc.entries.grouping-no-anchor`
   (group label vs an entry that lost its anchor), `fc.list-entries.approx-tilde` (an
-  approximate figure that should carry `~`), `fc.markers.tbd` (an unmarked stub).
+  approximate figure given bare: no `~` and no hedge word like "around"), `fc.markers.tbd`
+  (an unmarked stub).
+
+**Consistency over one exact convention.** Where the golden made a style choice that has an
+equally valid alternative, FC grades *consistency*, not the golden's exact choice:
+
+- `fc.sections.consistent-depth` / `fc.entries.depth`: section headers sit at one consistent
+  level, and entries one consistent level below them. Neither has to be exactly one level
+  below the title. The parser reads both depths off the document.
+- `fc.layout.hr-separators`: `---` before every section passes, and so does no `---` at all.
+  Only a mix fails.
+- `fc.slugs.non-ascii`: keeping accents in slugs (`skjöldr`) and transliterating them
+  (`skjoldr`) both pass. Only a mix fails.
+- `fc.slugs.disambiguation`: clashing anchors must be distinct, with a `-N` suffix on all but
+  one. A kept leading article (`the-citadel` / `the-citadel-2`) is fine.
+- `fc.list-entries.anchor-bold`: a bullet entry must open with its `**bold**` name. The anchor
+  is optional (the renderer leaves it off entries nothing links to), but if there is one it
+  must come first.
+- `fc.list-entries.approx-tilde`: a hedge word counts as marking a figure as approximate,
+  just like `~`.
 
 **IDs are the join key.** Every criterion is a dotted `fc.*` slug; results reference the id,
 never the prose. The authoritative id → prose map lives in `output/patterns-checklist.md` —
@@ -59,9 +78,11 @@ LLM_OPENAI_API_KEY=<your OpenRouter key>
 
 and (all optional, swappable) `WIKITIZER_FC_MODEL` (default `qwen/qwen3.8-flash` — confirm the
 exact provider slug), `WIKITIZER_FC_TEMPERATURE` (default `0.6`), `WIKITIZER_FC_VOTES`
-(default `3`, kept odd). Each candidate set is judged `--votes` times and a per-candidate
-majority is taken; a wrong-length vote is discarded, an all-malformed set fails closed, and a
-split vote logs `[REVIEW]`.
+(default `3`, kept odd). Candidates are judged in **batches of 20**, each batch `--votes`
+times, and a per-candidate majority is taken. A wrong-length vote is discarded, a batch whose
+votes are all malformed fails the check closed, and a split vote logs `[REVIEW]`. The batching
+matters: a flash-sized judge asked for 150 verdicts in one reply miscounts, every vote is
+discarded, and the check fails closed without grading anything.
 
 **Skipped path:** with `--no-model`, or when the OpenAI-compat credentials are absent, the 3
 model items are emitted as `skipped` and `complete` is `false`.

@@ -266,3 +266,113 @@ def test_support_span_companion_ignores_stringly_true_vote():
     item = RubricAdjudicator(fake, votes=3).judge_support(
         E("Alpha"), "locations", alpha, [(1, "Alpha the fortress")])
     assert item.status == Status.PASS and item.evidence.found == "Alpha the fortress"
+
+
+# --- the exact prompts (pinned before batching; a small check must stay byte-identical) --- #
+
+def test_sections_prompt_is_pinned():
+    fake = FakeModelClient([R({"present": True, "match": 1}, {"present": False, "match": None})])
+    RubricAdjudicator(fake, votes=1).judge_sections(
+        [E("Locations"), E("Missing", aliases=["Gone"])], ["Locations", "Characters"])
+    assert fake.calls[0][1] == ("Actual section titles:\n1. Locations\n2. Characters\n\n"
+                                "Required sections:\n1. Locations\n2. Missing (also: Gone)")
+
+
+def test_presence_prompt_is_pinned():
+    fake = FakeModelClient([R({"present": True, "match": 1}, {"present": False, "match": None})])
+    RubricAdjudicator(fake, votes=1).judge_presence(
+        "locations", [E("Alpha"), E("Ghost", aliases=["Spook"])], _entries("Locations"))
+    assert fake.calls[0][1] == ("Section entries:\n1. Alpha\n2. Beta\n\n"
+                                "Required entities:\n1. Alpha\n2. Ghost (also: Spook)")
+
+
+def test_pcs_prompt_is_pinned():
+    fake = FakeModelClient([R({"pc_stated": True, "asterisk": True})])
+    RubricAdjudicator(fake, votes=1).judge_pcs([(E("Aerin"), _entries("Characters")[0])])
+    assert fake.calls[0][1] == ("Items:\n1. heading: '### <a id=\"aerin\"></a>Aerin*' | "
+                                "body: 'A ranger played by a party member.[^2]'")
+
+
+def test_support_prompt_is_pinned():
+    fake = FakeModelClient([R({"supported": True, "span": "Alpha the fortress"})])
+    RubricAdjudicator(fake, votes=1).judge_support(
+        E("Alpha"), "locations", _entries("Locations")[0], [(1, "Alpha the fortress")])
+    assert fake.calls[0][1] == ("Entry: 'Alpha'\nBody: 'Alpha the fortress.[^1]'\nCited quotes:\n"
+                                "  [^1] Alpha the fortress\n"
+                                "Does a cited quote support the entry's central claim?")
+
+
+# --- batching: one bad count fails at most its own batch ------------------------ #
+
+_BIG = "# Wiki\n\n## Locations\n\n" + "".join(
+    f'### <a id="p{i}"></a>Place{i}\n\nPlace number {i}.\n\n' for i in range(30))
+
+
+def _big_entries():
+    return parse_wof(_BIG).sections[0].entries
+
+
+def _present(first_match, count):
+    return R(*[{"present": True, "match": first_match + i} for i in range(count)])
+
+
+def test_presence_over_twenty_is_batched_and_survives_a_miscount():
+    entries = _big_entries()
+    fake = FakeModelClient([_present(1, 20)] * 3
+                           + [_present(21, 4)]                  # batch 2: wrong length -> abstain
+                           + [_present(21, 5)] * 2)
+    items, emap = RubricAdjudicator(fake, votes=3).judge_presence(
+        "locations", [E(f"Place{i}") for i in range(25)], entries)
+    assert len(fake.calls) == 6
+    assert all(it.status == Status.PASS for it in items)
+    assert all(emap[j] is entries[j] for j in range(25))          # match indices stay global
+    first, second = fake.calls[0][1], fake.calls[3][1]
+    assert "30. Place29" in first and "30. Place29" in second      # every batch sees all entries
+    assert "Required entities:\n1. Place20\n" in second and "5. Place24" in second
+    assert "6. Place" not in second.split("Required entities:")[1]
+
+
+def test_presence_failed_batch_fails_only_its_own_items():
+    entries = _big_entries()
+    fake = FakeModelClient([_present(1, 20), "not json"])
+    items, emap = RubricAdjudicator(fake, votes=1).judge_presence(
+        "locations", [E(f"Place{i}") for i in range(25)], entries)
+    assert all(it.status == Status.PASS for it in items[:20])
+    assert all(it.status == Status.FAIL and "[REVIEW]" in it.evidence.detail for it in items[20:])
+    assert emap[:20] == entries[:20] and emap[20:] == [None] * 5
+
+
+def test_sections_batched_keep_a_global_section_map():
+    adj = RubricAdjudicator(FakeModelClient([
+        R({"present": True, "match": 1}, {"present": True, "match": 2}),
+        R({"present": True, "match": 3}),
+    ]), votes=1)
+    adj.batch_size = 2
+    items, smap = adj.judge_sections([E("A"), E("B"), E("C")], ["A", "B", "C"])
+    assert smap == [1, 2, 3] and all(it.status == Status.PASS for it in items)
+    assert adj.model_client.calls[1][1].endswith("Required sections:\n1. C")
+
+
+def test_pcs_failed_batch_fails_only_its_own_pc():
+    aerin = _entries("Characters")[0]
+    adj = RubricAdjudicator(FakeModelClient([R({"pc_stated": True, "asterisk": True}), "nope"]),
+                            votes=1)
+    adj.batch_size = 1
+    by_id = {it.id: it for it in adj.judge_pcs([(E("Aerin"), aerin), (E("Bryn"), aerin)])}
+    assert by_id["rubric.pc-stated.aerin"].status == Status.PASS
+    assert by_id["rubric.pc-marked.aerin"].status == Status.PASS
+    assert by_id["rubric.pc-stated.bryn"].status == Status.FAIL
+    assert "[REVIEW]" in by_id["rubric.pc-marked.bryn"].evidence.detail
+
+
+# --- sourcing: quotes reach the judge whole -------------------------------------- #
+
+def test_long_quote_reaches_the_judge_whole():
+    # The old 300-char cut dropped late words -- here the entity's own name -- from the evidence.
+    quote = "`" + "The road runs on through the hills. " * 24 + "At its end stands Alpha.` — DM, dm.txt"
+    assert len(quote) > 900 and quote.index("Alpha") > 300
+    fake = FakeModelClient([R({"supported": True, "span": "At its end stands Alpha."})])
+    RubricAdjudicator(fake, votes=1).judge_support(
+        E("Alpha"), "locations", _entries("Locations")[0], [(1, quote)])
+    sent = fake.calls[0][1]
+    assert quote in sent and "…" not in sent
