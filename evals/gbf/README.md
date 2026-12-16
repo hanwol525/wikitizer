@@ -27,9 +27,17 @@ Python does the narrowing and the aggregation:
 - **Hybrid pairing (`pair.py`), its own pass before any meaning judgment.** Python locks the
   unambiguous matches (equal anchor slug, then equal normalized name — each *uniqueness-gated*, so a
   certain match never wastes a model call and an ambiguous name never false-locks). Only the residual
-  goes to the model (`GbfAdjudicator.pair_residual`, voted). A gold entry with no WOF match → `na`
-  faithfulness (an omission is the rubric's job, not GBF's to fail). Keeping pairing separate means a
-  pairing miss never hides inside a meaning verdict, and ordering reuses the same map (zero new calls).
+  goes to the model (`GbfAdjudicator.pair_residual`, voted), the residual gold entries in **batches of
+  20**, each batch numbered from 0 with the whole WOF residual repeated as context. A gold entry with
+  no WOF match → `na` faithfulness (an omission is the rubric's job, not GBF's to fail). A batch that
+  returns nothing parseable leaves only **its** gold entries unjudged (`PairMap.failed_indices` →
+  `skipped`, and ordering is skipped since the map is unreliable); the other batches' pairs are kept.
+  If two gold entries from **different** batches claim the same WOF entry, the first keeps it and the
+  other is recorded in `PairMap.contested_indices` → `skipped` + `[REVIEW]` (neither batch saw the
+  other's claim, so it isn't a considered "no match"); contested entries alone don't skip ordering.
+  A same-batch conflict is one reply's choice: its loser stays unmatched (`na`), as before. Keeping
+  pairing separate means a pairing miss never hides inside a meaning verdict, and ordering reuses the
+  same map (zero new calls).
 - **Faithfulness (`adjudicator.py`), one gold/WOF pair per call, voted (default 5×).** The judge
   extracts the gold entry's key claims and marks each `affirmed` / `contradicted` / `omitted` in the
   WOF, plus lists WOF-only claims as `extra`. Python case/whitespace-normalizes each verdict, then

@@ -103,8 +103,9 @@ def test_golden_shape_counts_are_locked():
         "Locations", "History", "People & Cultures", "Organizations",
         "Characters", "Items", "Footnotes",
     ]
-    assert len(p.anchors) == 72
-    assert [d.n for d in p.fn_defs] == list(range(1, 118))   # 1..117, in order
+    # Counts are the v2 gold's (152 entry anchors, footnotes 1..206); re-lock them when the gold changes.
+    assert len(p.anchors) == 152
+    assert [d.n for d in p.fn_defs] == list(range(1, 207))   # 1..206, in order
     assert p.non_canonical_anchors == []
     # The single grouping heading and the PC asterisk markers are present.
     groupings = [e.name for s in p.sections for e in s.entries if e.is_grouping]

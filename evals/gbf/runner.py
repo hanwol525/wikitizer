@@ -2,10 +2,12 @@
 every criterion ``skipped`` when the model is off/unavailable), and build the ``GbfResult``.
 
 Error policy mirrors the pipeline's + rubric's "degrade toward less-complete, never corrupt": a
-request-time error on one faithfulness call skips just that item; a pairing failure skips the still-
-unmatched faithfulness items AND ordering (no reliable map). Because ``summary.complete`` is DERIVED
-from the items (``skipped == 0``), any degrade surfaces as ``complete=false`` -- never a silent
-"full" run.
+request-time error on one faithfulness call skips just that item; a pairing failure skips the
+faithfulness items it could not judge (only the failed residual batch's entries, or every residual
+entry when the call itself errored) AND ordering (no reliable map). A gold entry whose WOF match was
+claimed by an entry from a different residual batch (``contested_indices``) is skipped too, but
+ordering still runs. Because ``summary.complete`` is DERIVED from the items (``skipped == 0``), any
+degrade surfaces as ``complete=false`` -- never a silent "full" run.
 """
 
 import logging
@@ -121,7 +123,8 @@ def grade(wof_text: str, wof_name: str, gold: ParsedWOF, ranks, votes: int = DEF
         items.sort(key=lambda it: it.id)
         return build_result(wof_name, items, now, model_cfg)
 
-    residual_set = set(pm.residual_indices)
+    failed_set = set(pm.failed_indices)
+    contested_set = set(pm.contested_indices)
     items: List[Item] = []
 
     # --- faithfulness per gold entry --------------------------------------- #
@@ -135,9 +138,16 @@ def grade(wof_text: str, wof_name: str, gold: ParsedWOF, ranks, votes: int = DEF
         wof_entry = pm.matched[i]
         if wof_entry is not None:
             matched_tasks.append((cid, desc, ge, wof_entry))
-        elif pm.residual_failed and i in residual_set:
-            # We could not pair it (the residual call errored) -> we cannot judge it. Skip (not na).
+        elif i in failed_set:
+            # We could not pair it (its residual batch, or the whole call, failed) -> we cannot
+            # judge it. Skip (not na).
             items.append(_skipped_item(cid, desc, "[REVIEW] pairing errored; faithfulness not evaluated"))
+        elif i in contested_set:
+            # Its WOF match went to a gold entry from another batch (first match wins); the two
+            # batches never saw each other's claim, so this is unjudged, not "absent".
+            items.append(_skipped_item(cid, desc, "[REVIEW] its WOF match was claimed by an entry "
+                                                  "judged in another pairing batch; faithfulness "
+                                                  "not evaluated"))
         else:
             items.append(_na_item(cid, desc, "entity absent from WOF; faithfulness not applicable"))
     items.extend(_run_faithfulness(adj, matched_tasks, max_workers))

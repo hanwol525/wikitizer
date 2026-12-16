@@ -1,14 +1,17 @@
 """The rubric model checks, run through the shared voting engine.
 
 Every criterion is judged by the model over a tiny, ``ParsedWOF``-narrowed candidate set
-(numbered names, or an entry's clipped body + its own cited quotes) -- never raw markdown and
-never the whole file. Each check builds ``Item``s DIRECTLY (per-entity ``description`` inline),
-so it does not use ``BaseAdjudicator.describe``/``_judge`` (those are FC's per-criterion fold).
+(numbered names, or an entry's clipped body + its own cited quotes, sent WHOLE) -- never raw
+markdown and never the whole file. Each check builds ``Item``s DIRECTLY (per-entity
+``description`` inline), so it does not use ``BaseAdjudicator.describe``/``_judge`` (those are
+FC's per-criterion fold).
 
-It adds a record-shaped voting engine (``_vote_records``) mirroring ``common._vote``'s hygiene
-for the ``{"results":[{...}, ...]}`` reply shape:
-  * discard a reply whose ``results`` length != n as an abstain (FIX #5),
-  * fail closed (``None``) if EVERY reply is malformed,
+The sections / presence / PC checks vote over the ``{"results":[{...}, ...]}`` reply shape in
+batches of ``batch_size`` (``BaseAdjudicator._vote_record_batches``), with ``_vote_records``'
+hygiene applied per batch:
+  * discard a reply whose ``results`` length != the batch size as an abstain (FIX #5),
+  * fail closed if EVERY reply for a batch is malformed -- for that batch's items only, so one
+    miscounted reply can no longer fail a whole category,
   * ``votes`` is odd, and a per-index tie resolves toward the STRICT (bad) label + ``[REVIEW]``
     -- in every rubric check the positive/pass direction is ``True``, so ``majority = trues*2 > total``
     (a tie -> ``False``) is exactly the strict-on-tie rule.
@@ -66,14 +69,20 @@ SUPPORT_SYSTEM = (
 )
 
 
+def _flat(text: str) -> str:
+    """One line: newlines folded to spaces, ends stripped -- no length cut."""
+    return (text or "").replace("\n", " ").strip()
+
+
 def _clip(text: str, n: int = _BODY_CLIP) -> str:
-    text = (text or "").replace("\n", " ").strip()
+    text = _flat(text)
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def _required_row(i: int, ent) -> str:
+def _required_row(ent) -> str:
+    """One required item, un-numbered (the batching helper numbers rows per batch)."""
     alts = f" (also: {', '.join(ent.aliases)})" if ent.aliases else ""
-    return f"{i + 1}. {ent.name}{alts}"
+    return f"{ent.name}{alts}"
 
 
 class RubricAdjudicator(BaseAdjudicator):
@@ -104,33 +113,33 @@ class RubricAdjudicator(BaseAdjudicator):
     # --- the checks --------------------------------------------------------- #
 
     def judge_sections(self, required, wof_titles) -> Tuple[List[Item], List[Optional[int]]]:
-        """One call. Returns (items, section_map) where ``section_map[j]`` is the 1-based WOF
-        section index a present required-section matched, else ``None`` -- a list PARALLEL to
-        ``required`` by index (the category->section join reads it by index, not by name)."""
+        """Voted in batches of ``batch_size`` (one call when there are fewer). Returns (items,
+        section_map) where ``section_map[j]`` is the 1-based WOF section index a present
+        required-section matched, else ``None`` -- a list PARALLEL to ``required`` by index (the
+        category->section join reads it by index, not by name)."""
         n = len(required)
         ids = [f"rubric.sections.{entity_slug(r.name)}" for r in required]
         descs = [f"section {r.name!r} present" for r in required]
         if n == 0:
             return [], []
-        rows = "\n".join(_required_row(i, r) for i, r in enumerate(required))
         titles = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(wof_titles)) or "(none)"
-        user = f"Actual section titles:\n{titles}\n\nRequired sections:\n{rows}"
-        votes = self._vote_records(SECTIONS_SYSTEM, user, n)
-        if votes is None:
-            logger.warning("[REVIEW] rubric sections: no parseable verdicts; failing closed")
-            items = [self._item(ids[j], descs[j], Status.FAIL, Evidence(
-                lines=[], detail="[REVIEW] model returned no parseable verdicts; failing closed"))
-                for j in range(n)]
-            return items, [None] * n
+        batches = self._vote_record_batches(
+            SECTIONS_SYSTEM, [_required_row(r) for r in required],
+            head=f"Actual section titles:\n{titles}\n\nRequired sections:\n", label="rubric sections")
         items: List[Item] = []
         section_map: List[Optional[int]] = []
-        for j in range(n):
-            present, split = self._fold_bool(votes, j, "present")
+        for j, (votes, k) in enumerate(self._per_item_votes(batches)):
+            if votes is None:            # this item's batch returned nothing parseable
+                section_map.append(None)
+                items.append(self._item(ids[j], descs[j], Status.FAIL, Evidence(
+                    lines=[], detail="[REVIEW] model returned no parseable verdicts; failing closed")))
+                continue
+            present, split = self._fold_bool(votes, k, "present")
             note = " ([REVIEW] split vote)" if split else ""
             if split:
                 logger.warning("[REVIEW] rubric section %r: split vote", required[j].name)
             if present:
-                wof_idx = self._valid_match(votes, j, len(wof_titles))
+                wof_idx = self._valid_match(votes, k, len(wof_titles))
                 section_map.append(wof_idx)
                 if wof_idx is None:
                     # "present" but pointing at no real section: a PASS here would contradict
@@ -149,10 +158,11 @@ class RubricAdjudicator(BaseAdjudicator):
         return items, section_map
 
     def judge_presence(self, category_token, required, entries) -> Tuple[List[Item], List]:
-        """One call over the entries under the category's matched section. Returns
-        (items, entity_entry_map) where ``entity_entry_map[k]`` is the ``Entry`` a present
-        required entity matched, else ``None``. Empty ``entries`` (section absent) -> no call,
-        all FAIL."""
+        """Voted over the entries under the category's matched section, the required entities
+        in batches of ``batch_size`` (every batch sees the WHOLE entry list, so ``match`` stays an
+        index into it). Returns (items, entity_entry_map) where ``entity_entry_map[k]`` is the
+        ``Entry`` a present required entity matched, else ``None``. Empty ``entries`` (section
+        absent) -> no call, all FAIL."""
         n = len(required)
         ids = [f"rubric.presence.{category_token}.{entity_slug(r.name)}" for r in required]
         descs = [f"{r.name!r} present under {category_token}" for r in required]
@@ -162,25 +172,25 @@ class RubricAdjudicator(BaseAdjudicator):
             items = [self._item(ids[j], descs[j], Status.FAIL,
                                 Evidence(lines=[], detail="section absent")) for j in range(n)]
             return items, [None] * n
-        rows = "\n".join(_required_row(i, r) for i, r in enumerate(required))
         enames = "\n".join(f"{i + 1}. {e.name}" for i, e in enumerate(entries))
-        user = f"Section entries:\n{enames}\n\nRequired entities:\n{rows}"
-        votes = self._vote_records(PRESENCE_SYSTEM, user, n)
-        if votes is None:
-            logger.warning("[REVIEW] rubric presence %s: no parseable verdicts; failing closed", category_token)
-            items = [self._item(ids[j], descs[j], Status.FAIL, Evidence(
-                lines=[], detail="[REVIEW] model returned no parseable verdicts; failing closed"))
-                for j in range(n)]
-            return items, [None] * n
+        batches = self._vote_record_batches(
+            PRESENCE_SYSTEM, [_required_row(r) for r in required],
+            head=f"Section entries:\n{enames}\n\nRequired entities:\n",
+            label=f"rubric presence {category_token}")
         items = []
         emap: List = []
-        for j in range(n):
-            present, split = self._fold_bool(votes, j, "present")
+        for j, (votes, k) in enumerate(self._per_item_votes(batches)):
+            if votes is None:            # this item's batch returned nothing parseable
+                emap.append(None)
+                items.append(self._item(ids[j], descs[j], Status.FAIL, Evidence(
+                    lines=[], detail="[REVIEW] model returned no parseable verdicts; failing closed")))
+                continue
+            present, split = self._fold_bool(votes, k, "present")
             note = " ([REVIEW] split vote)" if split else ""
             if split:
                 logger.warning("[REVIEW] rubric presence %s %r: split vote", category_token, required[j].name)
             if present:
-                match = self._valid_match(votes, j, len(entries))
+                match = self._valid_match(votes, k, len(entries))
                 entry = entries[match - 1] if match is not None else None
                 emap.append(entry)
                 if entry is None:
@@ -202,34 +212,30 @@ class RubricAdjudicator(BaseAdjudicator):
         return items, emap
 
     def judge_pcs(self, present_pcs) -> List[Item]:
-        """One call over PCs that resolved to an entry -- ``present_pcs`` is a list of
-        ``(RubricEntity, Entry)``. Emits TWO items per PC (``pc-stated`` + ``pc-marked``). The
-        heading passed is ``entry.raw`` (preserves a trailing ``*``). Absent PCs get their
-        ``na`` items from the runner, not here."""
+        """Voted over PCs that resolved to an entry, in batches of ``batch_size`` --
+        ``present_pcs`` is a list of ``(RubricEntity, Entry)``. Emits TWO items per PC
+        (``pc-stated`` + ``pc-marked``). The heading passed is ``entry.raw`` (preserves a trailing
+        ``*``). Absent PCs get their ``na`` items from the runner, not here."""
         items: List[Item] = []
-        n = len(present_pcs)
-        if n == 0:
+        if not present_pcs:
             return items
-        rows = "\n".join(
-            f"{i + 1}. heading: {entry.raw.strip()!r} | body: {_clip(entry.body)!r}"
-            for i, (_ent, entry) in enumerate(present_pcs))
-        user = "Items:\n" + rows
-        votes = self._vote_records(PCS_SYSTEM, user, n)
-        for j, (ent, entry) in enumerate(present_pcs):
+        rows = [f"heading: {entry.raw.strip()!r} | body: {_clip(entry.body)!r}"
+                for _ent, entry in present_pcs]
+        batches = self._vote_record_batches(PCS_SYSTEM, rows, head="Items:\n", label="rubric pcs")
+        for (ent, entry), (votes, k) in zip(present_pcs, self._per_item_votes(batches)):
             slug = entity_slug(ent.name)
             stated_id = f"rubric.pc-stated.{slug}"
             marked_id = f"rubric.pc-marked.{slug}"
             stated_desc = f"{ent.name!r} PC status stated"
             marked_desc = f"{ent.name!r} marked as PC (trailing *)"
-            if votes is None:
-                logger.warning("[REVIEW] rubric pcs: no parseable verdicts; failing closed")
+            if votes is None:            # this PC's batch returned nothing parseable
                 ev = Evidence(lines=[entry.lineno],
                               detail="[REVIEW] model returned no parseable verdicts; failing closed")
                 items.append(self._item(stated_id, stated_desc, Status.FAIL, ev))
                 items.append(self._item(marked_id, marked_desc, Status.FAIL, ev))
                 continue
-            stated, s_split = self._fold_bool(votes, j, "pc_stated")
-            marked, m_split = self._fold_bool(votes, j, "asterisk")
+            stated, s_split = self._fold_bool(votes, k, "pc_stated")
+            marked, m_split = self._fold_bool(votes, k, "asterisk")
             items.append(self._item(
                 stated_id, stated_desc, Status.PASS if stated else Status.FAIL,
                 Evidence(lines=[entry.lineno],
@@ -246,10 +252,14 @@ class RubricAdjudicator(BaseAdjudicator):
         """One entity per call, voted. ``quotes`` is the entity's own cited ``(n, text)`` pairs
         (assumed non-empty -- the runner gates absent/no-cite before calling). PASS when a cited
         quote supports the central claim (evidence names the backing ``[^n]`` + the span), else
-        FAIL. Tie/all-malformed -> the strict (unsupported) label + ``[REVIEW]``."""
+        FAIL. Tie/all-malformed -> the strict (unsupported) label + ``[REVIEW]``.
+
+        Each quote is sent WHOLE (only flattened to one line). A quote is the evidence itself:
+        cutting it can drop the very words that back the claim -- even the entity's own name --
+        and fail a sourced entry unfairly. One entity per call keeps the prompt small."""
         cid = f"rubric.sourcing.{category_token}.{entity_slug(entity.name)}"
         desc = f"{entity.name!r} sourcing under {category_token}"
-        qlines = "\n".join(f"  [^{n}] {_clip(q, 300)}" for n, q in quotes)
+        qlines = "\n".join(f"  [^{n}] {_flat(q)}" for n, q in quotes)
         user = (f"Entry: {entity.name!r}\nBody: {_clip(entry.body)!r}\nCited quotes:\n{qlines}\n"
                 "Does a cited quote support the entry's central claim?")
         votes = self._vote_records(SUPPORT_SYSTEM, user, 1)

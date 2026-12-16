@@ -169,3 +169,51 @@ def test_fold_bool_tie_resolves_false():
     votes = [[{"flag": True}], [{"flag": False}]]                # 1 vs 1 tie
     majority, split = BaseAdjudicator._fold_bool(votes, 0, "flag")
     assert majority is False and split is True                   # tie -> strict False, flagged split
+
+
+# --- batched record voting (_vote_record_batches / _per_item_votes) ------------- #
+
+def records(*objs):
+    return json.dumps({"results": list(objs)})
+
+
+def test_record_batches_small_set_is_one_call_with_the_unbatched_prompt():
+    for base, expected in ((1, "HEAD\n1. a\n2. b\nTAIL"), (0, "HEAD\n0. a\n1. b\nTAIL")):
+        fake = FakeModelClient([records({"x": True}, {"x": True})])
+        batches = BaseAdjudicator(fake, votes=1)._vote_record_batches(
+            "sys", ["a", "b"], head="HEAD\n", tail="\nTAIL", base=base)
+        assert [(b.start, b.stop) for b in batches] == [(0, 2)]
+        assert len(fake.calls) == 1 and fake.calls[0][1] == expected
+
+
+def test_record_batches_restart_numbering_and_repeat_the_context():
+    rows = [f"r{i}" for i in range(45)]
+    fake = FakeModelClient([records(*[{"x": True}] * 20), records(*[{"x": True}] * 20),
+                            records(*[{"x": True}] * 5)])
+    batches = BaseAdjudicator(fake, votes=1)._vote_record_batches(
+        "sys", rows, head="CONTEXT\n", tail="\nEND")
+    assert [(b.start, b.stop) for b in batches] == [(0, 20), (20, 40), (40, 45)]
+    prompts = [u for _s, u in fake.calls]
+    assert prompts[1].startswith("CONTEXT\n1. r20\n") and prompts[2].startswith("CONTEXT\n1. r40\n")
+    assert all(p.endswith("\nEND") for p in prompts)
+    assert "21." not in prompts[1] and "6." not in prompts[2]      # positions are batch-local
+
+
+def test_record_batches_abstain_and_fail_closed_per_batch(caplog):
+    adj = BaseAdjudicator(FakeModelClient([
+        records({"x": True}),                       # batch 1: wrong length (1 != 2) -> abstain
+        records({"x": True}, {"x": False}),
+        records({"x": True}, {"x": False}),
+        "junk", "{}", "also junk",                  # batch 2: every vote malformed -> None
+    ]), votes=3)
+    adj.batch_size = 2
+    caplog.set_level(logging.INFO, logger="evals.common.adjudicator")
+    batches = adj._vote_record_batches("sys", ["a", "b", "c", "d"], label="demo check")
+    assert len(batches[0].votes) == 2 and batches[1].votes is None
+    per_item = adj._per_item_votes(batches)
+    assert [k for _v, k in per_item] == [0, 1, 0, 1]
+    assert per_item[0][0] is batches[0].votes and per_item[2][0] is None
+    messages = [r.getMessage() for r in caplog.records]
+    assert "demo check: 4 item(s) in 2 batch(es) (2/2)" in messages
+    assert any("[REVIEW] demo check: no parseable verdicts for batch 2 of 2 (items 3-4)" in m
+               for m in messages)
