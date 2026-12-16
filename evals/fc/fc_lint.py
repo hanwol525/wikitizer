@@ -24,9 +24,11 @@ from evals.common.parse import ParsedWOF
 from evals.common.slugify import (
     anchor_matches_name,
     has_non_ascii_letter,
+    slug_bases,
     slugify,
     strip_leading_article,
 )
+from text_norm import slug as pipeline_slug     # the production renderer's anchor slug
 
 from evals.fc.models import FCItem
 
@@ -392,6 +394,23 @@ def check_slugs_non_ascii(p: ParsedWOF) -> FCItem:
                                    found="; ".join(f"{e.name}->{e.anchor_id}" for _, e in offenders[:5])))
 
 
+def _clash_stems(names) -> set:
+    """Every slug a clash group's anchors may use as their stem, for the given member names:
+    each name with any leading "The" dropped (the stem pattern re-allows it), slugged in the
+    golden style with non-ASCII letters kept or ASCII-folded (``slug_bases``), and by the
+    production pipeline itself (``text_norm.slug``, which also drops punctuation such as "&" or
+    "." instead of hyphenating it). Whether a style is used CONSISTENTLY, or spells punctuation
+    the golden way, is graded by the other slug checks; this only asks that each anchor really
+    is a slug of the clashing name (so "foo-2" / "bar-3" still fail)."""
+    stems = set()
+    for name in names:
+        bare = strip_leading_article(name)
+        stems.update(slug_bases(bare))
+        if pipeline_slug(bare):
+            stems.add(pipeline_slug(bare))
+    return stems
+
+
 def check_slugs_disambiguation(p: ParsedWOF) -> FCItem:
     cid = "fc.slugs.disambiguation"
     # Group entries by their article-stripped slug base; a base used by entries in 2+ distinct
@@ -411,15 +430,18 @@ def check_slugs_disambiguation(p: ParsedWOF) -> FCItem:
     offenders = []
     for base, members in clashes.items():
         anchors = [e.anchor_id for _, e in members]
-        # OK when the anchors are all distinct, every one is the clashing name's slug (with or
-        # without a kept leading article, optionally -N suffixed), and every one but (at most)
+        # OK when the anchors are all distinct, every one is a slug of the clashing name (with
+        # or without a kept leading article, optionally -N suffixed), and every one but (at most)
         # the first carries a -N suffix. A kept article ("the-citadel" / "the-citadel-2") is as
         # valid as a dropped one -- the golden itself does both. The stem is checked for the
         # GROUP, not per entry: an entry named "Citadel" may legitimately be anchored
-        # "the-citadel" when its sibling is "The Citadel".
+        # "the-citadel" when its sibling is "The Citadel". Any slug style counts as the stem
+        # (see ``_clash_stems``), so the pipeline's own "skjoldr" / "skjoldr-2" for "Skjöldr" is
+        # disambiguated, not flagged.
         distinct = len(set(anchors)) == len(anchors)
-        stem = re.compile(r"(?:the-)?" + re.escape(base) + r"(?:-\d+)?")
-        stems_ok = all(stem.fullmatch(a) for a in anchors)
+        stems = _clash_stems(e.name for _, e in members)
+        stem = re.compile(r"(?:the-)?(?:" + "|".join(re.escape(s) for s in sorted(stems)) + r")(?:-\d+)?")
+        stems_ok = bool(stems) and all(stem.fullmatch(a) for a in anchors)
         unsuffixed = [a for a in anchors if not _DISAMBIG_SUFFIX.search(a)]
         if not (distinct and stems_ok and len(unsuffixed) <= 1):
             offenders.append((base, members))
