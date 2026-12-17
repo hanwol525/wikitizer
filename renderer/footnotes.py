@@ -68,7 +68,7 @@ class FootnoteRegistry:
         # render_definitions can trust the stored text and never re-flattens it.
         #
         # dict insertion order is a language guarantee on Python 3.7+ (we're on
-        # 3.9), and we assign numbers in insert order, so iterating this dict to
+        # 3.14), and we assign numbers in insert order, so iterating this dict to
         # render definitions yields [^1], [^2], [^3]... already in order. No sort.
         self._numbers: dict[tuple[str, str, str], int] = {}
         # An EXPLICIT counter, never ``len(self._numbers) + 1``: on a dedup hit we
