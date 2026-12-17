@@ -136,7 +136,7 @@ class PipelineConfig:
     # pass to resolve present-relative dates ("200 years ago" -> 1224). None (the
     # default) means: let order_history auto-detect it from the lore, or leave
     # relative-offset events undated if none is found. A set value OVERRIDES the
-    # auto-detected one. Optional[int] (not int | None) for the 3.9 pin.
+    # auto-detected one.
     current_year: Optional[int] = None
     # The declared party: {player: [character name, alias, ...]} (loaded by main.py
     # from config/player_map.json, gitignored). Empty {} (default) means no party

@@ -133,9 +133,7 @@ def restricted_path(output) -> Path:
     wherever you point --output. A fixed path would mean `--output /tmp/wiki.md`
     silently dropping the players' copy into output/ where you weren't looking.
 
-    Uses with_name, NOT with_stem: with_stem is a later pathlib addition and this
-    project is pinned to 3.9.6, while with_name has been there since pathlib shipped
-    in 3.4. Identical result, no version question.
+    Uses with_name; with_stem (Python 3.9+) would give the identical result.
     """
     p = Path(output)
     return p.with_name(p.stem + "_restricted" + p.suffix)

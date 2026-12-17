@@ -21,8 +21,9 @@ Python:
     mechanical vs a model grader. The ``Literal`` engine consts are the discriminator, so
     a grader dict is routed to the right model even if the two ever grow overlapping fields.
 
-Python 3.9.6: ``Optional[X]`` / ``Union`` / ``Literal`` / ``Annotated`` from ``typing``;
-builtin generics (``list[int]``) are fine (PEP 585); no ``X | Y`` unions.
+Typing style: ``Literal`` / ``Annotated`` from ``typing``, plus ``Optional[X]`` / ``Union``, a
+holdover from the old Python 3.9 pin (no ``X | Y`` unions there). The project is on 3.14, so
+``X | Y`` is fine in new code.
 """
 
 from enum import Enum
@@ -40,7 +41,7 @@ class Status(str, Enum):
     this run (e.g. the model pass was disabled or no key); excluded from the denominator AND
     it flips ``summary.complete`` to false, so a partial run is never mistaken for a full one.
 
-    The ``(str, Enum)`` mix-in (3.9's stand-in for ``StrEnum``) makes ``Status.PASS == "pass"``
+    The ``(str, Enum)`` mix-in (the older idiom for ``StrEnum``) makes ``Status.PASS == "pass"``
     true, so it JSON-serializes to the bare string while pydantic still rejects any off-menu value.
     """
 

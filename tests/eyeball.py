@@ -44,7 +44,7 @@ def format_entities(entities, title):
         if isinstance(e, HistoryEvent):
             pos = e.chronological_position
             pos_str = "(unplaced)" if pos is None else str(pos)
-            # .value dodges the str(Enum) quirk in 3.9 (str(Scope.WORLD) -> "Scope.WORLD")
+            # .value dodges the (str, Enum) mix-in's str() (str(Scope.WORLD) -> "Scope.WORLD")
             out.append(f"   scope: {e.scope.value}     position: {pos_str}\n")
             out.append(f"   date: {e.date_text or '—'}\n")
             out.append("   description:\n")

@@ -15,10 +15,35 @@ Content goes through the markdown renderer (after cross-link pass) -> markdown r
 Two config files must be built **before** the pipeline (they're the ground-truth anchors for
 speaker attribution and player↔character identity), so the run is a short, ordered sequence:
 
-**0. Setup.** Create a virtualenv and put your key in `.env`:
+**0. Setup.** Wikitizer needs **Python 3.14** (not 3.15 yet: some pinned dependencies don't
+support it). Create a virtualenv on it, install the dependencies, and put your key in `.env`.
+
+macOS (the `python3` that ships with macOS is too old; install Python 3.14 first):
 ```bash
+python3.14 -m venv --clear venv
 source venv/bin/activate
-echo "ANTHROPIC_API_KEY=sk-ant-..." > .env      # (or OPENROUTER_API_KEY, for an OpenRouter backend)
+pip install -r requirements.txt
+```
+
+Windows (install Python 3.14 first, e.g. `pymanager install 3.14` with the Python install manager), in PowerShell:
+```powershell
+py -3.14 -m venv --clear venv
+venv\Scripts\activate
+pip install -r requirements.txt
+```
+- If PowerShell refuses to run `activate` ("running scripts is disabled on this system"), run
+  `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once and try again. Don't skip
+  activating: without it, `pip` installs into a different Python.
+- PowerShell and cmd don't expand `logs/*.txt` in the commands below. Put
+  `(Get-ChildItem logs\*.txt).FullName` in its place, or use Git Bash, where the commands work
+  as written (activate with `source venv/Scripts/activate`).
+
+`--clear` empties an existing `venv/` first, so rebuilding an old one leaves nothing of the
+previous Python behind. On a fresh clone it changes nothing.
+
+Then the key (on Windows, create `.env` in an editor instead, saved as UTF-8, not "UTF-8 with BOM"):
+```bash
+echo "ANTHROPIC_API_KEY=sk-ant-..." > .env      # an OpenRouter backend uses LLM_OPENAI_BASE_URL + LLM_OPENAI_API_KEY instead; see .env.example
 ```
 
 **1. Build the speaker map** (contact/handle → real name) from your

@@ -4,8 +4,8 @@ from typing import Optional
 
 
 class Scope(str, Enum):
-    """Allowed values for HistoryEvent.scope. The ``(str, Enum)`` mix-in (3.9's
-    way to get what 3.11's StrEnum gives) makes each member behave like its text
+    """Allowed values for HistoryEvent.scope. The ``(str, Enum)`` mix-in (the
+    older idiom for what StrEnum gives) makes each member behave like its text
     -- ``Scope.WORLD == "world"`` is True -- so it serializes to JSON cleanly and
     any renderer doing ``scope == "world"`` keeps working. Being an Enum means
     pydantic REJECTS any off-menu value (a typo like "wrold" no longer stores)."""
