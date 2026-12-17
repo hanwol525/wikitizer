@@ -10,7 +10,7 @@ Offline, FakeClient, no API.
 import json
 
 from agents.reconciler import Reconciler
-from models.lore import Detail, Location, Organization, PeopleAndCultures
+from models.lore import Detail, Item, Location, Organization, PeopleAndCultures
 
 
 # --- fake client with call capture ------------------------------------------ #
@@ -103,6 +103,24 @@ def test_no_cross_type_conflict_makes_no_call():
     out = rec.resolve_cross_type(by_type)
     assert rec.client.messages.calls == []
     assert [e.name for e in out["locations"]] == ["A"]
+
+
+def test_several_losers_fold_in_fixed_type_order():
+    # Three losing types folded into one winner. Their facts must land in the fixed
+    # cross-type order (locations, organizations, items), never in the hash-seed order a
+    # set of type names iterates in, so the same input gives the same page on every run.
+    by_type = {
+        "items": [Item(name="Scoia'tael", details=[det("misfiled as an item")])],
+        "organizations": [org("Scoia'tael", "misfiled as an org")],
+        "locations": [loc("Scoia'tael", "misfiled as a place")],
+        "people": [peo("Scoia'tael", "elven guerrillas")],
+        "characters": [],
+    }
+    rec = Reconciler(client=FakeClient([_choices((0, ["people"]))]))
+    out = rec.resolve_cross_type(by_type)
+    assert out["locations"] == [] and out["organizations"] == [] and out["items"] == []
+    assert [d.text for d in out["people"][0].details] == [
+        "elven guerrillas", "misfiled as a place", "misfiled as an org", "misfiled as an item"]
 
 
 def test_degrades_to_noop_on_llm_failure():

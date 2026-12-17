@@ -2264,7 +2264,10 @@ class Reconciler(BaseAgent):
             keep = {t for t in (by_cluster.get(cid) or []) if t in tmap}
             if not keep:                   # omitted or unusable -> keep all this cluster's types
                 continue
-            lose = set(tmap) - keep
+            # A list in tmap's order (built over _CROSS_TYPE_ORDER), not a set: a set of type
+            # names iterates in hash-seed order, so 2+ losers would fold their facts in a
+            # different order on each run (wiki detail order, prose prompt, --cache misses).
+            lose = [t for t in tmap if t not in keep]
             if not lose:
                 continue
             # primary winner absorbs the losers' facts: most evidence, tie by _CROSS_TYPE_ORDER.
