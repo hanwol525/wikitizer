@@ -1,15 +1,103 @@
 # wikitizer
-Agentic project (Claude Code) to wikify worldbuilding notes. Intended to be a free basic alternative to sites like WorldAnvil.
-Requires an Anthropic API key and/or an OpenRouter API key to run locally.
-This project is currently undergoing end-to-end testing, debugging, and an API-driven refactor.
+Wikitizer reads a group chat in which friends have been inventing a fictional world together
+and turns it into an organized wiki of that world's places, people, groups, objects and history.
+A chain of AI agents pulls the facts out of casual conversation, merges duplicates and puts
+events in order, and every fact is footnoted with the exact chat message it came from. It is
+meant as a free alternative to paid worldbuilding sites such as WorldAnvil.
 
-## Full Pipeline:
+It needs an Anthropic API key, an OpenRouter API key, or both (see [Running it](#running-it)).
 
-### Finished
-imessage-exporter TXT chat logs in `logs/` -> `python scripts/build_imessage_speaker_map.py` for handle→name pairs in `config/speaker_map.json` -> conversations go through the parser -> conversations go through noise extractor agent -> 6 extraction agents extract relevant lore information from .txt chat logs (sonnet, Locations, History, Characters, Organizations, Items, and People & Cultures) -> extracted lore goes to reconciler for dedup/timeline ordering -> footnotes are built for quote attribution/anti-hallucination -> cross-link pass assigns slugs to linkable content (i.e. content that will hyperlink to another wiki entry when clicked) -> content goes through the markdown renderer -> renderer delivers extracted lore wiki-style in a new separate `.md` file.
+## How it works
+The input is a group chat exported with
+[imessage-exporter](https://github.com/ReagentX/imessage-exporter). The output is one
+markdown wiki (`output/wiki.md` by default). Nine agents do the language work; everything
+around them is plain Python.
 
-### In Progress
-Content goes through the markdown renderer (after cross-link pass) -> markdown renderer delivers extracted lore wiki-style in a separate `.md` file.
+1. **Parse** (Python). Each export becomes a list of messages, with every sender resolved to
+   a real name through `config/speaker_map.json`.
+2. **Noise filter** (1 agent; Claude Haiku by default). Labels every message `lore`,
+   `mechanic`, `noise` or `ambiguous`. Only `lore` and `ambiguous` go on, so the expensive
+   agents never read table talk.
+3. **Extract** (6 agents in parallel; Claude Sonnet by default): Locations, Characters,
+   History, Organizations, Items, and People & Cultures. Every fact must cite a chat message,
+   and Python checks that the quoted text really appears in that message, dropping the fact
+   if not. Batches never mix two source files, so every fact can be traced to one file.
+4. **Reconcile** (1 agent; Claude Opus by default), in three passes:
+   - **Dedup** within each type. Python first merges certain cases (identical names, "the
+     Citadel"/"Citadel", the declared player characters), then the agent decides which of
+     the remaining entries are the same thing. Python does the actual merging, so a fact is
+     never reworded on the way.
+   - **Cross-type resolution**: one thing extracted under two types (a people also filed as
+     a place) is kept under the right type and its facts folded in. A realm that is both a
+     place and a governing body keeps both pages.
+   - **Timeline ordering**: the agent reads each stated date into a sortable key and places
+     undated events relative to dated ones; Python assigns the positions. Each calendar
+     system gets its own timeline, and `--current-year` resolves dates like "200 years ago".
+5. **Prose** (1 agent; Claude Sonnet by default). Python first replaces each player's name
+   with their character's name, so the agent never mixes up a person and their character.
+   The agent then copyedits each entry's facts into a paragraph: it may smooth and
+   de-duplicate, but not add or reassign anything. If it fails, the raw facts are used.
+6. **Render** (Python). Writes the markdown wiki:
+   - **Cross-links**: the first mention of another entry's name or alias becomes a link to
+     it. There is no fuzzy matching, so a near-miss stays plain text rather than becoming a
+     wrong link.
+   - **Footnotes**: each entry ends with footnote numbers, and a list at the end of the wiki
+     gives each one's verbatim quote, speaker and source file.
+7. **Restricted copy** (optional). `--exclude-sources dm.txt` also writes
+   `output/wiki_restricted.md`, a players' copy without anything known only from `dm.txt`.
+   Entries lose the facts, quotes, aliases and names that only that file supports. History is
+   re-extracted without the file, so a secret can't leak into an event description.
+
+If a stage fails, the run continues with less: a missing section, unmerged duplicates, or
+unordered events, each logged with a `[REVIEW]` tag. The one exception is the noise filter: if
+it fails, the run stops, rather than sending the whole unfiltered chat to the extractors.
+
+The models above are the defaults. Each role can be pointed at another model, including
+OpenRouter models, in `.env` (see `.env.example`).
+
+## Evaluation
+`evals/` holds three graders that score one generated wiki against a hand-written gold wiki
+for the same campaign. The gold wiki and the campaign checklist are private (gitignored);
+results are JSON that follows `fc-result.schema.json`, `rubric-result.schema.json` and
+`gbf-result.schema.json`.
+
+| Grader | What it checks | How |
+| --- | --- | --- |
+| `evals/fc` | **Formatting**: the title, sections, entries, anchors, links, footnotes and list conventions follow the gold wiki's style | 24 deterministic Python checks, plus 3 judgment calls by an LLM |
+| `evals/rubric` | **Presence and sourcing**: the required sections, entities and player-character markings exist, and each entity's own cited quotes actually back it up | LLM judge; Python first narrows each question to a short numbered list |
+| `evals/gbf` | **Faithfulness and event order** against the gold wiki: does each entry say the same thing, and are History events in the right order? | Python pairs entries it can match with certainty and the LLM pairs the rest. The LLM marks each gold claim affirmed, contradicted or omitted. Order is counted in Python as rank inversions |
+
+Anything that can be checked mechanically is checked in Python. The judgment calls go to an
+LLM judge (by default `qwen/qwen3.8-flash` through OpenRouter) that votes several times
+(3 for fc and rubric, 5 for gbf), and the majority answer counts. `--no-model` skips the judge:
+those checks are marked `skipped` and the result is flagged incomplete.
+
+```bash
+python -m evals.fc output/wiki.md                          # formatting
+python -m evals.rubric output/wiki.md                      # presence + sourcing
+python -m evals.gbf output/wiki.md                         # faithfulness + order
+python -m evals.all output/wiki.md --out-dir output/evals  # all three at once, in parallel
+```
+
+`evals.all` runs the three graders concurrently, writes one JSON file per grader, and prints a
+summary table. If one grader fails, the other two still run.
+
+Separately, `evals/extract_ab.py` tests a model swap: it runs the six extractors twice over the
+same filtered messages, once with the trusted model and once with a cheaper candidate, and
+reports how many entities and quotes each run kept. It makes paid API calls on your real logs
+and is not part of the test suite.
+
+```bash
+python -m evals.extract_ab --logs logs/          # pick the candidate with --candidate <model>
+```
+
+## Testing
+```bash
+pytest
+```
+The default run is offline and makes no API calls (every LLM is faked). On Python 3.14 it
+currently reports **1,485 passed, 22 deselected**. The 22 deselected tests make real, paid API
+calls and run only when asked for: `pytest -m integration` (they need the keys in `.env`).
 
 ## Running it
 Two config files must be built **before** the pipeline (they're the ground-truth anchors for
@@ -85,9 +173,11 @@ python main.py --files logs/*.txt --exclude-sources dm.txt          # + a restri
 ## Input format
 The pipeline ingests **imessage-exporter TXT exports** — the structured TXT the [imessage-exporter](https://github.com/ReagentX/imessage-exporter) CLI writes (`imessage-exporter -f txt ...`). Each message carries its sender on its own line, so speaker attribution is exact (no alignment guessing) and reactions/attachments/receipts are stripped structurally. The exporter's own messages (`Me`) map to the `"exporter"` key in `config/speaker_map.json`; if you export with `--custom-name`, add that name to the speaker map. Phone-number handles match E.164 speaker-map keys even when prettily formatted.
 
-### Future
-- Support for extracted RCS/SMS logs
-- Support for extracted Discord logs
-- Support for notes in text documents
-- ~~Source selection and multi-doc generation capabilities (i.e. "include all lore from the three given sources in the real wiki document, and include lore from Source A and Source B but not Source C in a secondary fake wiki document so I can keep Source C's info secret from my players")~~ COMPLETE
-- GUI
+## Still to do
+- Player characters aren't marked in the wiki yet: who is a player character, and who plays
+  them, is stored but not rendered.
+- Entity names aren't escaped for markdown, so a name containing `*`, `_`, `[` or a backtick
+  breaks its heading.
+- No combined grade yet: the three graders each report their own scores.
+- Input from RCS/SMS exports, Discord exports, and plain notes documents.
+- A GUI.
