@@ -1,5 +1,6 @@
 """Orchestration: parse the WOF, pair it against the gold, run the all-model GBF checks (or emit
-every criterion ``skipped`` when the model is off/unavailable), and build the ``GbfResult``.
+every criterion ``skipped`` when the model is off/unavailable), write the opening overview, and
+build the ``GbfResult``.
 
 Error policy mirrors the pipeline's + rubric's "degrade toward less-complete, never corrupt": a
 request-time error on one faithfulness call skips just that item; a pairing failure skips the
@@ -18,10 +19,11 @@ from typing import List, Optional, Tuple
 
 from evals.common import DEFAULT_PROVIDER, DEFAULT_TEMPERATURE
 from evals.common.models import Engine, Evidence, Item, Status
+from evals.common.overview import write_overview
 from evals.common.parse import ParsedWOF, parse_wof
 from evals.gbf import DEFAULT_GBF_MODEL, DEFAULT_GBF_VOTES, DEFAULT_MAX_WORKERS
 from evals.gbf.adjudicator import GbfAdjudicator
-from evals.gbf.emit import build_result
+from evals.gbf.emit import OVERVIEW_SPEC, build_result
 from evals.gbf.models import GbfResult
 from evals.gbf.ordering import score_ordering
 from evals.gbf.pair import gold_slug, pair, real_entries
@@ -163,8 +165,23 @@ def grade(wof_text: str, wof_name: str, gold: ParsedWOF, ranks, votes: int = DEF
             logger.warning("[REVIEW] gbf ordering errored (%s); skipping", exc)
             items.append(_skipped_item(_ORDERING_ID, _ORDERING_DESC, f"[REVIEW] check errored: {exc}"))
 
+    # Id order here; build_result then sorts problems-first, keeping this order within a status.
     items.sort(key=lambda it: it.id)
-    return build_result(wof_name, items, now, model_cfg)
+    overview = write_overview(items, OVERVIEW_SPEC, model_client)
+    # An unpaired WOF entry is only "wiki-only" when its gold counterparts were all judged: after a
+    # residual-pairing failure some never were, so the list would be wrong -- leave it absent.
+    return build_result(wof_name, items, now, model_cfg, overview=overview,
+                        wof_only=None if pm.residual_failed else _wof_only(parsed_wof, pm))
+
+
+def _wof_only(parsed_wof, pm) -> List[str]:
+    """``"<Section>: <Name>"`` for every real WOF entry no gold entry was paired with, in document
+    order (the footnotes section and grouping labels skipped, as ``pair.real_entries`` does). A
+    review list for the summary -- never scored."""
+    paired = set(pm.wof_id_to_slug())
+    return [f"{sec.title}: {e.name}" for sec in parsed_wof.sections
+            if sec is not parsed_wof.footnotes_section
+            for e in sec.entries if not e.is_grouping and id(e) not in paired]
 
 
 def grade_file(path, gold: ParsedWOF, ranks, votes: int = DEFAULT_GBF_VOTES, use_model: bool = True,

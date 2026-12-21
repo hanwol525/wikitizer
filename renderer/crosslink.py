@@ -388,6 +388,15 @@ def build_crosslink_map(noun_entities: list, events: Optional[list] = None, comm
     anchors = {}            # entity name -> anchor (first occurrence wins)
     anchor_kind = {}        # anchor -> entity class name (for the realm-dual carve-out)
     used_anchors = set()
+    # Article-stripped slugs already taken. A name that differs from an earlier one only by a
+    # leading "the" ("Citadel" / "The Citadel") is the same name to a reader -- and to the FC
+    # disambiguation check -- so it clashes even though its own slug is free. The suffix still
+    # builds on the entity's own slug ("the-citadel-2"), as for any other clash.
+    used_keys = set()
+
+    def _article_key(name: str, base: str) -> str:
+        return slugify(_split_article(name)) or base
+
     for i, ent in enumerate(noun_entities):
         base = slugify(ent.name)
         if not base:
@@ -398,12 +407,13 @@ def build_crosslink_map(noun_entities: list, events: Optional[list] = None, comm
             logger.warning("%s crosslink: name %r slugs to empty; using fallback anchor %r.",
                            REVIEW_PREFIX, ent.name, base)
         anchor = base
-        if anchor in used_anchors:
+        key = _article_key(ent.name, base)
+        if anchor in used_anchors or key in used_keys:
             # Slug collision: two DIFFERENT entities whose names slug the same
-            # ("Riverton!" and "Riverton" both -> "riverton"). Suffix the later one
-            # deterministically (riverton, riverton-2, riverton-3, ...) and flag it
-            # -- usually means the reconciler should have merged them, or it's a real
-            # coincidence worth a human glance.
+            # ("Riverton!" and "Riverton" both -> "riverton"), or differ only by a leading
+            # "the". Suffix the later one deterministically (riverton, riverton-2,
+            # riverton-3, ...) and flag it -- usually means the reconciler should have
+            # merged them, or it's a real coincidence worth a human glance.
             k = 2
             while f"{base}-{k}" in used_anchors:
                 k += 1
@@ -411,6 +421,7 @@ def build_crosslink_map(noun_entities: list, events: Optional[list] = None, comm
             logger.warning("%s crosslink: slug collision on %r; %r -> anchor %r.",
                            REVIEW_PREFIX, base, ent.name, anchor)
         used_anchors.add(anchor)
+        used_keys.add(key)
         entity_anchors.append(anchor)
         anchor_kind[anchor] = type(ent).__name__
         if ent.name not in anchors:
@@ -451,7 +462,8 @@ def build_crosslink_map(noun_entities: list, events: Optional[list] = None, comm
             logger.warning("%s crosslink: event name %r slugs to empty; using fallback "
                            "anchor %r.", REVIEW_PREFIX, ev.name, base)
         anchor = base
-        if anchor in used_anchors:
+        key = _article_key(ev.name, base)
+        if anchor in used_anchors or key in used_keys:
             # Identical suffixing to Pass 1: bump -2, -3, ... until unique, and flag.
             k = 2
             while f"{base}-{k}" in used_anchors:
@@ -460,6 +472,7 @@ def build_crosslink_map(noun_entities: list, events: Optional[list] = None, comm
             logger.warning("%s crosslink: slug collision on %r; event %r -> anchor %r.",
                            REVIEW_PREFIX, base, ev.name, anchor)
         used_anchors.add(anchor)
+        used_keys.add(key)
         event_anchors.append(anchor)
         anchor_kind[anchor] = type(ev).__name__
 

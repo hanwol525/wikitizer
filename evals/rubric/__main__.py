@@ -19,6 +19,7 @@ import yaml
 from pydantic import ValidationError
 
 from evals.common import DEFAULT_VOTES
+from evals.common.cli import emit_result, utf8_stdout
 from evals.common.model_client import build_model_client
 from evals.rubric import DEFAULT_RUBRIC_PATH, ENV_VOTES, MODEL_PREFIX
 from evals.rubric.emit import result_to_json, write_result
@@ -57,6 +58,7 @@ def parse_args(argv=None) -> argparse.Namespace:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    utf8_stdout()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     # Pull .env so the SDK finds LLM_OPENAI_BASE_URL / LLM_OPENAI_API_KEY (same as main.py).
@@ -104,16 +106,13 @@ def main(argv=None) -> int:
     result = grade_file(args.wof_path, rubric, votes=votes, use_model=use_model,
                         model_client=model_client)
 
-    text = result_to_json(result)
-    print(text)
-    if args.out:
-        write_result(result, args.out)
-        logger.info("Wrote result to %s", args.out)
+    # Write --out, then print -- and print even if the write failed (see emit_result).
+    written = emit_result(result, args.out, result_to_json, write_result, logger)
 
     s = result.summary
     logger.info("Rubric presence %s, sourcing %s, complete=%s",
                 s.presence.score_display, s.sourcing.score_display, s.complete)
-    return 0
+    return 0 if written else 1
 
 
 if __name__ == "__main__":

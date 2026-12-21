@@ -1,8 +1,9 @@
 """The structured party schema: DeclaredCharacter + last-name cross-product + pronouns
 (run-1.17 §A).
 
-Each declared character carries main_name (heading), an optional last_name (recognition-only,
-cross-producted with main + aliases), aliases, and pronouns (default they/them). The old dict
+Each declared character carries main_name (heading), an optional last_name (cross-producted with
+main + aliases for recognition, and appended to a PC headed by its bare main name), aliases, and
+pronouns (default they/them). The old dict
 forms still load. Offline, pure.
 """
 

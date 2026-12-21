@@ -172,3 +172,76 @@ def test_all_malformed_fails_closed():
     item = _judge(["[]", json.dumps({"foo": 1})], votes=2)   # non-dict, then dict-with-no-claims
     assert item.status == Status.FAIL
     assert "[REVIEW]" in item.evidence.detail
+
+
+# --- claim counts (evidence.claims) ------------------------------------------------- #
+
+def test_claim_counts_come_from_the_vote_the_detail_reports():
+    item = _judge([faith([_claim("in the north", "affirmed", "northern town"),
+                          _claim("ruled by Baron Aldric", "omitted", "ruled by Baron Aldric"),
+                          _claim("has a mill", "omitted", "has a mill")],
+                         extra=["It has a famous bridge."])], votes=1)
+    c = item.evidence.claims
+    assert (c.affirmed, c.omitted, c.contradicted, c.extra) == (1, 2, 0, 1)
+
+
+def test_claim_counts_follow_the_majority_vote_not_a_dissent():
+    partial = faith([_claim("in the north", "affirmed"), _claim("ruled by Baron Aldric", "omitted")])
+    dissent = faith([_claim("in the north", "contradicted"), _claim("ruled by Baron Aldric", "omitted"),
+                     _claim("a third claim", "omitted")])
+    item = _judge([partial, dissent, partial], votes=3)
+    assert item.status == Status.PARTIAL
+    c = item.evidence.claims
+    assert (c.affirmed, c.omitted, c.contradicted) == (1, 1, 0)
+
+
+def test_an_all_malformed_judgment_carries_no_counts():
+    item = _judge(["not json", "{}"], votes=2)
+    assert item.status == Status.FAIL and item.evidence.claims is None
+
+
+# --- conflicts: WOF statements that cannot be true of this entity ------------------- #
+
+def faith_c(claims, conflicts, extra=None):
+    return json.dumps({"claims": claims, "extra": extra or [], "conflicts": conflicts})
+
+
+def test_a_conflicting_statement_fails_even_when_every_gold_claim_is_affirmed():
+    item = _judge([faith_c([_claim("in the north", "affirmed", "northern town")],
+                           [{"claim": "It is a desert oasis", "span": "a desert oasis"}])], votes=1)
+    assert item.status == Status.FAIL
+    assert "conflicting: It is a desert oasis [span: a desert oasis]" in item.evidence.detail
+    c = item.evidence.claims
+    assert (c.affirmed, c.contradicted, c.conflicting) == (1, 0, 1)
+
+
+def test_bare_string_conflicts_count_and_empty_ones_do_not():
+    item = _judge([faith_c([_claim("in the north", "affirmed")], ["It is a desert oasis", "  ", 7])],
+                  votes=1)
+    assert item.status == Status.FAIL and item.evidence.claims.conflicting == 1
+    assert "conflicting: It is a desert oasis" in item.evidence.detail
+
+
+def test_no_conflicts_key_or_an_empty_list_changes_nothing():
+    ok = [_claim("in the north", "affirmed")]
+    assert _judge([faith(ok)], votes=1).status == Status.PASS
+    assert _judge([faith_c(ok, [])], votes=1).status == Status.PASS
+    assert _judge([json.dumps({"claims": ok, "conflicts": "none"})], votes=1).status == Status.PASS
+
+
+def test_a_single_vote_with_a_conflict_is_outvoted_like_any_dissent():
+    ok = faith([_claim("in the north", "affirmed")])
+    conflict = faith_c([_claim("in the north", "affirmed")], ["It is a desert oasis"])
+    item = _judge([ok, conflict, ok], votes=3)
+    assert item.status == Status.PASS
+
+
+def test_a_conflict_the_judge_itself_calls_compatible_is_dropped():
+    ok = [_claim("in the north", "affirmed")]
+    compatible = [{"claim": "Its younger brother became heir", "span": "younger brother",
+                   "gold": "the older brother", "can_both_be_true": True}]
+    assert _judge([faith_c(ok, compatible)], votes=1).status == Status.PASS
+    stringly = [{"claim": "x", "span": "y", "can_both_be_true": "yes"}]
+    assert _judge([faith_c(ok, stringly)], votes=1).status == Status.PASS
+    real = [{"claim": "It is a desert oasis", "span": "a desert oasis", "can_both_be_true": False}]
+    assert _judge([faith_c(ok, real)], votes=1).status == Status.FAIL

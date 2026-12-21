@@ -257,3 +257,53 @@ def test_same_batch_conflict_behaves_as_before():
                              {"gold_index": 2, "wof_index": None})], batch_size=20)
     assert _names(pm) == ["Alfa", None, None]
     assert pm.contested_indices == () and pm.failed_indices == ()  # plain unmatched -> na
+
+
+def test_a_rescued_batch_reports_its_real_layout_for_contested_matches():
+    # batch_size 3 puts all three gold rows in ONE batch. Its first reply is unusable, so it is
+    # halved: Alpha+Bravo, then Charlie alone. Bravo and Charlie both claim Brava -- judged in
+    # different (rescued) batches, so neither reply saw the other: the loser is contested, which
+    # batch_size alone (one batch) would have called a plain same-batch conflict.
+    pm, fake = _batched_pair(["not json",
+                              R({"gold_index": 0, "wof_index": 0}, {"gold_index": 1, "wof_index": 1}),
+                              R({"gold_index": 0, "wof_index": 1})], batch_size=3)
+    assert len(fake.calls) == 3
+    assert _names(pm) == ["Alfa", "Brava", None]
+    assert pm.contested_indices == (2,) and pm.failed_indices == ()
+
+
+def test_the_real_batch_layout_survives_the_pairing_error_path():
+    # batch_size 4 over five residual gold rows. [Alpha..Delta] is unusable -> halved: [Alpha,
+    # Bravo] unusable -> halved again: Alpha -> Alfa, Bravo unusable (depth spent -> failed);
+    # [Charlie, Delta]: Charlie ALSO claims Alfa (a different rescued batch -> contested), Delta ->
+    # Delt; [Echo] -> Ekko. The batch layout must reach pair() through ResidualPairingError, or
+    # Charlie silently becomes a plain unmatched (na) instead of contested (skipped).
+    import re as _re
+    gold_md = "# Gold\n\n## Locations\n\n" + "".join(
+        f"### <a id=\"{n.lower()}\"></a>{n}\n\n{n} body.\n\n"
+        for n in ("Alpha", "Bravo", "Charlie", "Delta", "Echo"))
+    wof_md = "# WOF\n\n## Locations\n\n" + "".join(
+        f"### <a id=\"w-{n.lower()}\"></a>{n}\n\n{n} text.\n\n"
+        for n in ("Alfa", "Brava", "Charly", "Delt", "Ekko"))
+    replies = {
+        ("Alpha", "Bravo", "Charlie", "Delta"): "not json",
+        ("Alpha", "Bravo"): "not json",
+        ("Alpha",): R({"gold_index": 0, "wof_index": 0}),
+        ("Bravo",): "not json",
+        ("Charlie", "Delta"): R({"gold_index": 0, "wof_index": 0}, {"gold_index": 1, "wof_index": 3}),
+        ("Echo",): R({"gold_index": 0, "wof_index": 4}),
+    }
+
+    class ByGoldRows(FakeModelClient):
+        def complete(self, system, user):
+            self.calls.append((system, user))
+            gold_part = user.split("WOF entries")[0]
+            names = tuple(_re.findall(r"^\d+\. (\w+)  ::", gold_part, _re.M))
+            return replies.get(names, "unrouted")
+
+    adj = GbfAdjudicator(ByGoldRows(), votes=1)
+    adj.batch_size = 4
+    pm = pair(parse_wof(wof_md), parse_wof(gold_md), adj)
+    assert pm.failed_indices == (1,)                               # Bravo: unjudged -> skipped
+    assert pm.contested_indices == (2,)                            # Charlie: lost Alfa across batches
+    assert _names(pm) == ["Alfa", None, None, "Delt", "Ekko"]

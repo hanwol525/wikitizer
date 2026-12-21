@@ -43,6 +43,10 @@ around them is plain Python.
      wrong link.
    - **Footnotes**: each entry ends with footnote numbers, and a list at the end of the wiki
      gives each one's verbatim quote, speaker and source file.
+   - **Player characters**: each declared PC's heading gets a trailing `*`, and its entry opens
+     with "X is (player)'s player character." This needs a player map: a run without one marks
+     no one, because without the map who is a PC is only the model's guess. (`--no-player-map`
+     only lets a run proceed without a map; if `config/player_map.json` exists it is still used.)
 7. **Restricted copy** (optional). `--exclude-sources dm.txt` also writes
    `output/wiki_restricted.md`, a players' copy without anything known only from `dm.txt`.
    Entries lose the facts, quotes, aliases and names that only that file supports. History is
@@ -96,7 +100,7 @@ python -m evals.extract_ab --logs logs/          # pick the candidate with --can
 pytest
 ```
 The default run is offline and makes no API calls (every LLM is faked). On Python 3.14 it
-currently reports **1,485 passed, 22 deselected**. The 22 deselected tests make real, paid API
+currently reports **1,600+ passed, 22 deselected**. The 22 deselected tests make real, paid API
 calls and run only when asked for: `pytest -m integration` (they need the keys in `.env`).
 
 ## Running it
@@ -143,7 +147,8 @@ python scripts/build_imessage_speaker_map.py logs/*.txt -o config/speaker_map.js
 
 **2. Build the player map** — REQUIRED. Declare each player's character(s): main name (the
 heading), an optional last name (paired with the main + alias names for recognition, so
-"Kriggy", "Krigius", "Kriggy Krieger", "Krigius Krieger" all fold to one page), optional
+"Kriggy", "Krigius", "Kriggy Krieger", "Krigius Krieger" all fold to one page — and added to a
+PC headed by its bare main name, so "Aerin" renders as "Aerin Wakestrider"), optional
 aliases, and pronouns (default they/them). A player may have more than one PC; non-players
 (the DM, a guest) are skippable. Written to `config/player_map.json`:
 ```bash
@@ -174,8 +179,6 @@ python main.py --files logs/*.txt --exclude-sources dm.txt          # + a restri
 The pipeline ingests **imessage-exporter TXT exports** — the structured TXT the [imessage-exporter](https://github.com/ReagentX/imessage-exporter) CLI writes (`imessage-exporter -f txt ...`). Each message carries its sender on its own line, so speaker attribution is exact (no alignment guessing) and reactions/attachments/receipts are stripped structurally. The exporter's own messages (`Me`) map to the `"exporter"` key in `config/speaker_map.json`; if you export with `--custom-name`, add that name to the speaker map. Phone-number handles match E.164 speaker-map keys even when prettily formatted.
 
 ## Still to do
-- Player characters aren't marked in the wiki yet: who is a player character, and who plays
-  them, is stored but not rendered.
 - Entity names aren't escaped for markdown, so a name containing `*`, `_`, `[` or a backtick
   breaks its heading.
 - No combined grade yet: the three graders each report their own scores.

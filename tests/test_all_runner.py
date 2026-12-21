@@ -104,6 +104,14 @@ def test_summarize_per_eval_shape():
         "faithfulness 7.5/10 ordering 1/1  complete=True"
 
 
+def test_summarize_gbf_shows_claim_recall_and_wiki_only_count_when_present():
+    s = SimpleNamespace(faithfulness=SimpleNamespace(score_display="75.5/140"),
+                        ordering=SimpleNamespace(score_display="0/1"), complete=True,
+                        claims=SimpleNamespace(recall=0.4123), wof_only=SimpleNamespace(count=61))
+    assert summarize_outcome(EvalOutcome("gbf", result=SimpleNamespace(summary=s))) == \
+        "faithfulness 75.5/140 (claim recall 41%) ordering 0/1  wiki-only entries 61  complete=True"
+
+
 def test_summarize_errored_outcome():
     assert summarize_outcome(EvalOutcome("rubric", error="FileNotFoundError: x")) == \
         "ERROR: FileNotFoundError: x"

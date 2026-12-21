@@ -36,7 +36,11 @@ category's required entities are judged in **batches of 20** (one call per batch
 its own). Every batch sees the section's whole entry list, so a returned `match` still points into
 it, and each batch numbers its own required rows from 1. A small judge asked for dozens of answers
 in one reply miscounts, and a wrong-length reply is discarded, so one bad count used to fail a
-whole category; now it fails closed for its own batch only. The log shows the split, e.g.
+whole category; now it fails closed for its own batch only. Before it does, a batch whose every
+vote is malformed is halved and re-asked, up to two levels (20 → 10 → 5), because a smaller re-ask
+usually lands: one live run lost a whole batch of 20 locations — 20 false presence fails and 20
+sourcing checks quietly `na` — while its neighbours parsed fine. Each failed ask logs a `[REVIEW]`
+line quoting the start of the judge's last unusable reply. The log shows the split, e.g.
 `rubric presence locations: 53 item(s) in 3 batch(es) (20/20/13)`, and names any failed batch.
 Section and PC checks are batched the same way. Player characters get **two** items each
 (`pc-stated` + `pc-marked`).
@@ -55,6 +59,19 @@ of truth (a mismatch fails at emit time). It reuses the shared envelope from `ev
   `rubric.presence.<category>.*`, `rubric.pc-stated.*`, `rubric.pc-marked.*`,
   `rubric.sourcing.<category>.*`); results reference the id, never the prose. The
   `rubric.sourcing.*` prefix buckets an item into sourcing; everything else is presence.
+
+**Reading a result.** The JSON opens with `overview`: one or two sentences on what failed and what
+the failures have in common. Python writes the first sentence, the counts (`81 fail; 194 of 275
+applicable criteria pass`). When the judge ran, it adds one sentence naming the shared thread
+(e.g. every player character lacks the same marker), written from Python's pre-counted groups and
+with no digits: Python owns every count, because a judge restating counts misquotes and overclaims
+them. Without the judge, or when its reply is unusable (malformed, a run-on, or containing a digit,
+after one retry), a template names the largest problem groups instead. `items[]` is ordered
+problems-first (`fail`, `partial`, `skipped`, `na`, `pass`) and in id order within each
+status. The overview groups items by check and reason (all four PCs failing
+`pc-marked` with "no trailing '*' marker" is one group) and tells the judge each group's share
+of its whole check, so "every" is only said when it is true. Both live in `evals/common/overview.py`, shared by FC, rubric, and GBF; neither
+changes a status or a score.
 
 ## The rubric file (`output/rubric.yaml`)
 

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from evals.common.models import Status
+from evals.common.overview import OVERVIEW_SYSTEM
 from evals.common.parse import parse_wof
 from evals.gbf.runner import grade
 
@@ -129,6 +130,7 @@ def test_degraded_pairing_skips_faithfulness_and_ordering():
                for s in ("aldenburg", "citadel", "ev-a", "ev-b"))
     assert items["gbf.ordering"].status == Status.SKIPPED
     assert result.summary.complete is False
+    assert result.summary.wof_only is None          # never-judged entries are not "wiki-only"
 
 
 def test_degraded_single_faithfulness_skips_only_that_item():
@@ -236,6 +238,7 @@ def test_failed_residual_batch_skips_only_its_entry_and_ordering(monkeypatch):
     assert items["gbf.faithfulness.ev-a"].status == Status.PASS
     assert items["gbf.ordering"].status == Status.SKIPPED                # residual_failed -> no map
     assert result.summary.complete is False
+    assert result.summary.wof_only is None          # The Old Citadel was never judged against Citadel
 
 
 def test_contested_entry_is_skipped_but_ordering_still_runs(monkeypatch):
@@ -251,3 +254,54 @@ def test_contested_entry_is_skipped_but_ordering_still_runs(monkeypatch):
     assert "[REVIEW]" in citadel.evidence.detail and "another pairing batch" in citadel.evidence.detail
     assert items["gbf.ordering"].status == Status.PASS                    # contested alone: still judged
     assert result.summary.complete is False
+    # Every gold row was judged, so the list stands: The Old Citadel lost no comparison.
+    assert result.summary.wof_only.entries == ["Locations: The Old Citadel"]
+
+
+class OverviewRoutingFake(RoutingFake):
+    """RoutingFake, plus a scripted sentence for the overview call."""
+
+    def __init__(self, sentence, **kw):
+        super().__init__(**kw)
+        self.sentence = sentence
+
+    def complete(self, system, user):
+        if system == OVERVIEW_SYSTEM:
+            self.calls.append((system, user))
+            return json.dumps({"overview": self.sentence})
+        return super().complete(system, user)
+
+
+def test_the_judge_writes_the_overview_and_the_failure_leads_the_items():
+    gold = parse_wof(_GOLD)
+    fake = OverviewRoutingFake("Only the Citadel contradicts the gold.",
+                               faith_by_name={"Citadel": _contradicted()})
+    result = grade(_GOLD, "wof.md", gold, _RANKS, votes=1, model_client=fake, now=_NOW)
+    assert result.items[0].id == "gbf.faithfulness.citadel"
+    assert result.overview == ("1 fail; 4 of 5 applicable criteria pass. "
+                               "Only the Citadel contradicts the gold.")
+    overview_calls = [u for s, u in fake.calls if s == OVERVIEW_SYSTEM]
+    assert len(overview_calls) == 1 and "ruled by Baron Aldric" in overview_calls[0]
+
+
+# --- claim totals + the unpaired-WOF review list (schema 1.2) ----------------------- #
+
+def test_summary_carries_claim_recall_and_the_unpaired_wof_entries():
+    wof = _GOLD.replace("## History", "### <a id=\"biggus\"></a>Biggus 2.0\n\nA joke.\n\n## History")
+    gold = parse_wof(_GOLD)
+    fake = RoutingFake(faith_by_name={"Citadel": _contradicted()},
+                       pair_reply=json.dumps({"results": []}))
+    result = grade(wof, "wof.md", gold, _RANKS, votes=1, model_client=fake, now=_NOW)
+    claims = result.summary.claims
+    # Aldenburg, Citadel, Event A, Event B: 3 affirmed (one claim each) + Citadel's 1 contradicted
+    assert (claims.entries, claims.affirmed, claims.contradicted, claims.total) == (4, 3, 1, 4)
+    assert claims.recall == 0.75
+    assert result.summary.wof_only.count == 1
+    assert result.summary.wof_only.entries == ["Locations: Biggus 2.0"]
+
+
+def test_no_model_run_has_no_claims_recall_and_no_unpaired_list():
+    gold = parse_wof(_GOLD)
+    result = grade(_GOLD, "wof.md", gold, _RANKS, use_model=False, now=_NOW)
+    assert result.summary.claims.recall is None and result.summary.claims.entries == 0
+    assert result.summary.wof_only is None

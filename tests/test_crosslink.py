@@ -648,3 +648,28 @@ def test_no_events_arg_behaves_exactly_as_before():
     assert cmap.event_anchors == []
     assert cmap.entity_anchors == ["riverton"]
     assert ("Riverton", "riverton") in cmap.sources
+
+
+# --- a leading "the" is not a different name for anchor clashes --------------------- #
+
+def test_names_differing_only_by_a_leading_the_get_a_suffix(caplog):
+    with caplog.at_level(logging.WARNING):
+        cmap = build_crosslink_map([loc("Citadel"), org("The Citadel")])
+    assert cmap.entity_anchors == ["citadel", "the-citadel-2"]
+    assert "slug collision" in caplog.text
+
+
+def test_the_article_clash_works_in_either_order():
+    cmap = build_crosslink_map([org("The Citadel"), loc("Citadel")])
+    assert cmap.entity_anchors == ["the-citadel", "citadel-2"]
+
+
+def test_a_the_name_with_no_clash_keeps_its_own_slug():
+    cmap = build_crosslink_map([loc("The Blinking Beaver"), loc("Beaver Dam")])
+    assert cmap.entity_anchors == ["the-blinking-beaver", "beaver-dam"]
+
+
+def test_an_event_clashing_with_an_entity_only_by_article_is_suffixed():
+    cmap = build_crosslink_map([loc("Sundering")], events=[hev("The Sundering")])
+    assert cmap.entity_anchors == ["sundering"]
+    assert cmap.event_anchors == ["the-sundering-2"]

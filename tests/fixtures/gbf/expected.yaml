@@ -57,3 +57,16 @@ reordered.md:
     kriggy-krieger: partial   # abridged vs the rich gold (drops sub-claims), nothing contradicted; a
                               # within-class (ok) slip -> unaffected by the fail-aware bar / recall floor
     skjöldr-aldvarðr: pass
+
+# Wrong-entity facts: the failure the pipeline actually produces (a player's first-person facts about
+# THEIR character landing on another PC's page). Kriggy's entry states every gold fact correctly AND
+# also carries Skjöldr's (a 90-year-old dwarf bodyguard) -- the judge used to file that as an [EXTRA]
+# note and pass/partial the entry. Skjöldr is cast as the prince (Kriggy's role). Both must FAIL;
+# they feed the contradiction-recall floor. Its History is faithful.md's, so ordering passes.
+wrong_entity.md:
+  ordering: pass
+  faithfulness:
+    kriggy-krieger: fail      # also a 90-year-old dwarf bodyguard (gold: a roughly 65-year-old human)
+    skjöldr-aldvarðr: fail     # cast as the young prince (gold: the prince's bodyguard)
+    aprus: pass
+    citadel: pass

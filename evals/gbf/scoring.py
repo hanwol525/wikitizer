@@ -14,10 +14,10 @@ stays visible in the separate ``SubScore`` fields -- only ``score`` + ``score_di
 half-credit.
 """
 
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from evals.common.models import Item, Status
-from evals.gbf.models import GbfSummary, SubScore
+from evals.gbf.models import ClaimSummary, GbfSummary, SubScore, WofOnly
 
 _ORDERING_PREFIX = "gbf.ordering"
 _PARTIAL_WEIGHT = 0.5   # GBF-only: a partial (faithful-but-abridged / nearly-ordered) is not a fail
@@ -62,11 +62,29 @@ def _weighted_subscore(items: List[Item]) -> SubScore:
     )
 
 
-def build_gbf_summary(items: List[Item]) -> GbfSummary:
+def claim_summary(items: List[Item]) -> ClaimSummary:
+    """Sum ``evidence.claims`` over the items that carry it (see ``ClaimSummary``)."""
+    counted = [it.evidence.claims for it in items if it.evidence.claims is not None]
+    affirmed = sum(c.affirmed for c in counted)
+    omitted = sum(c.omitted for c in counted)
+    contradicted = sum(c.contradicted for c in counted)
+    total = affirmed + omitted + contradicted
+    return ClaimSummary(entries=len(counted), affirmed=affirmed, omitted=omitted,
+                        contradicted=contradicted, total=total,
+                        recall=round(affirmed / total, 4) if total else None,
+                        conflicting=sum(c.conflicting for c in counted))
+
+
+def build_gbf_summary(items: List[Item], wof_only: Optional[Sequence[str]] = None) -> GbfSummary:
+    """``wof_only`` is the runner's list of unpaired WOF entries (``None`` when pairing never ran,
+    which leaves ``summary.wof_only`` absent)."""
     faithfulness, ordering = bucket(items)
     skipped = sum(1 for it in items if it.status == Status.SKIPPED)
     return GbfSummary(
         complete=(skipped == 0),
         faithfulness=_weighted_subscore(faithfulness),
         ordering=_weighted_subscore(ordering),
+        claims=claim_summary(faithfulness),
+        wof_only=(None if wof_only is None
+                  else WofOnly(count=len(wof_only), entries=list(wof_only))),
     )

@@ -15,7 +15,7 @@ FC ``Summary`` (``Field(alias="pass")`` + ``populate_by_name=True``). Serialize 
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from evals.common import SCHEMA_VERSION
 from evals.common.models import (  # re-exported for rubric call sites + tests
@@ -59,11 +59,13 @@ class RubricResult(BaseModel):
 
     ``eval`` is a ``Literal["rubric"]`` const so this validates strictly as the rubric instance
     of the shared envelope (fc/gbf are sibling schemas). ``wof`` is the join key tying the
-    fc/rubric/gbf results for one run together. Every item is ``engine="model"``.
+    fc/rubric/gbf results for one run together. Every item is ``engine="model"``. ``overview`` is
+    declared first so the JSON opens with it (see ``evals.common.overview``).
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    overview: str = Field(min_length=1)
     eval: Literal["rubric"] = "rubric"
     schema_version: str = SCHEMA_VERSION
     wof: str

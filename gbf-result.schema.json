@@ -2,11 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://wikitizer.local/schemas/gbf-result.schema.json",
   "title": "GBF Eval Result",
-  "description": "One GBF (Golden-Baseline-File) grading result for a single Wiki Output File (WOF). GBF asks, for the entries the WOF actually contains: is its prose faithful in meaning to the gold, and are its History events in the right chronological order? This is the GBF instance of a shared eval envelope (FC uses eval=\"fc\" with a flat summary; the rubric uses eval=\"rubric\" with presence/sourcing sub-scores). GBF reuses the same status vocabulary (pass/partial/fail/na/skipped): a faithfulness item folds per-claim affirmed/contradicted/omitted verdicts into one status (any contradiction -> fail, all affirmed -> pass, some omitted -> partial, entity absent -> na), and those per-claim verdicts live only in the item's evidence text, never as a status. GBF is all-model: every item has engine=\"model\". Emitted files are plain JSON with no comments. The Pydantic v2 models in evals/gbf/models.py + evals/common/models.py are the real contract; this schema mirrors them.",
+  "description": "One GBF (Golden-Baseline-File) grading result for a single Wiki Output File (WOF). GBF asks, for the entries the WOF actually contains: is its prose faithful in meaning to the gold, and are its History events in the right chronological order? This is the GBF instance of a shared eval envelope (FC uses eval=\"fc\" with a flat summary; the rubric uses eval=\"rubric\" with presence/sourcing sub-scores). GBF reuses the same status vocabulary (pass/partial/fail/na/skipped): a faithfulness item folds per-claim affirmed/contradicted/omitted verdicts, plus any WOF statement that conflicts with the gold (cannot be true of the entity), into one status (any contradiction or conflict -> fail, all affirmed with no conflict -> pass, some omitted with none contradicted or conflicting -> partial, entity absent -> na); the per-claim verdicts live in the item's evidence (the detail text, plus counts in evidence.claims on a judged item), never as a status. GBF is all-model: every item has engine=\"model\". Emitted files are plain JSON with no comments. The Pydantic v2 models in evals/gbf/models.py + evals/common/models.py are the real contract; this schema mirrors them.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["eval", "schema_version", "wof", "graded_at", "graders", "summary", "items"],
+  "required": ["overview", "eval", "schema_version", "wof", "graded_at", "graders", "summary", "items"],
   "properties": {
+    "overview": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The opening one-or-two-sentence summary: what failed and what the failures have in common. Python groups the fail/partial/skipped items by check + reason and counts them; Python writes the first sentence, which carries every count; when the judge model is available it adds ONE sentence naming what the failures share, with no digits (a judge restating counts misquotes them). A reply that is malformed, over 400 characters, more than one sentence, or contains any digit is retried once, then replaced by the template (counts plus the largest problem groups), which is also used without the model. Advisory only: it never changes a status or score, and items[] stays the record. Emitted as the first key."
+    },
     "eval": {
       "const": "gbf",
       "description": "Which eval produced this file. Const \"gbf\" here so the GBF schema validates strictly; fc/rubric are sibling schemas that reuse the $defs below."
@@ -15,7 +20,7 @@
       "type": "string",
       "pattern": "^\\d+\\.\\d+$",
       "description": "Version of THIS envelope shape (not the gold contents). Bump only when the envelope structure changes.",
-      "examples": ["1.0"]
+      "examples": ["1.2"]
     },
     "wof": {
       "type": "string",
@@ -37,7 +42,7 @@
     "items": {
       "type": "array",
       "minItems": 1,
-      "description": "One entry per criterion evaluated. Keyed by stable id: gbf.faithfulness.<gold-entry-slug> (one per gold entry, the universe) + the single gbf.ordering.",
+      "description": "One entry per criterion evaluated. Keyed by stable id: gbf.faithfulness.<gold-entry-slug> (one per gold entry, the universe) + the single gbf.ordering. Ordered problems-first by status (fail, partial, skipped, na, pass); within a status, in the eval's canonical order.",
       "items": { "$ref": "#/$defs/item" }
     }
   },
@@ -50,7 +55,7 @@
     "status": {
       "type": "string",
       "enum": ["pass", "partial", "fail", "na", "skipped"],
-      "description": "Result for one criterion. pass/fail as expected. partial = partially met (faithfulness: some gold claims omitted, none contradicted; ordering: a small number of inversions); a partial is NOT a contradiction, so in GBF it earns HALF credit in the sub-scores (weight 0.5) and is kept visible separately (unlike FC/rubric, where partial scores as a fail). na = criterion does not apply to this WOF (faithfulness: the gold entry is absent from the WOF; ordering: fewer than 2 rankable events present); excluded from the denominator. skipped = not evaluated this run (the model was disabled/unavailable, or a check degraded); excluded from the denominator AND flips summary.complete to false."
+      "description": "Result for one criterion. pass/fail as expected. partial = partially met (faithfulness: some gold claims omitted, none contradicted or conflicting; ordering: a small number of inversions, or a clean order with a ranked event left unplaced); a partial is NOT a contradiction, so in GBF it earns HALF credit in the sub-scores (weight 0.5) and is kept visible separately (unlike FC/rubric, where partial scores as a fail). na = criterion does not apply to this WOF (faithfulness: the gold entry is absent from the WOF; ordering: fewer than 2 rankable events in total, or no timeline block holding two placed events of different ranks while no ranked event was left unplaced -- that last case is fail when ranked events were left unplaced, as is having fewer than 2 placed); excluded from the denominator. skipped = not evaluated this run (the model was disabled/unavailable, or a check degraded); excluded from the denominator AND flips summary.complete to false."
     },
     "evidence": {
       "type": "object",
@@ -65,7 +70,7 @@
         },
         "detail": {
           "type": "string",
-          "description": "A one-line rationale. Faithfulness names the contradicted/omitted gold claims and appends any WOF-only claims as [EXTRA] notes (orthogonal to the status). Ordering names the out-of-order pairs."
+          "description": "A one-line rationale. Faithfulness names the contradicted/omitted gold claims, then any 'conflicting:' WOF statements (facts that cannot be true of this entity), and appends any WOF-only claims as [EXTRA] notes (orthogonal to the status). Ordering names the out-of-order pairs and any ranked events left unplaced."
         },
         "expected": {
           "type": "string",
@@ -74,7 +79,46 @@
         "found": {
           "type": "string",
           "description": "Optional. What was actually present (e.g. a supporting WOF span)."
-        }
+        },
+        "claims": { "$ref": "#/$defs/claimCounts" }
+      }
+    },
+    "claimCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["affirmed", "omitted", "contradicted"],
+      "description": "Optional, faithfulness items only. Claim-level verdict counts from the vote the detail reports: how many of the gold entry's claims the WOF affirmed / omitted / contradicted, how many WOF-only extra claims the judge noted, and how many WOF statements conflict with the gold (cannot be true of this entity -- usually another entry's fact; any conflict fails the item).",
+      "properties": {
+        "affirmed": { "type": "integer", "minimum": 0 },
+        "omitted": { "type": "integer", "minimum": 0 },
+        "contradicted": { "type": "integer", "minimum": 0 },
+        "extra": { "type": "integer", "minimum": 0 },
+        "conflicting": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "claimSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries", "affirmed", "omitted", "contradicted", "total", "recall"],
+      "description": "Claim-level totals over the faithfulness items that carry claim counts. Item statuses saturate at partial (one omitted claim is enough), so recall is the faithfulness number that keeps moving run over run. Approximate: compare runs graded by the same judge.",
+      "properties": {
+        "entries": { "type": "integer", "minimum": 0, "description": "Faithfulness items that carried claim counts." },
+        "affirmed": { "type": "integer", "minimum": 0 },
+        "omitted": { "type": "integer", "minimum": 0 },
+        "contradicted": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0, "description": "affirmed + omitted + contradicted." },
+        "recall": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "affirmed / total, in 0..1. null when no claims were counted (e.g. --no-model)." },
+        "conflicting": { "type": "integer", "minimum": 0, "description": "WOF statements that cannot be true of their entity, summed over the run (not part of total: they are not gold claims). Each one fails its item." }
+      }
+    },
+    "wofOnly": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "entries"],
+      "description": "Optional. The WOF entries no gold entry was paired with -- a review list, never scored: lore the gold lacks, junk, duplicates left split, or an entry under the wrong section. Absent when pairing never ran (--no-model, or pairing errored).",
+      "properties": {
+        "count": { "type": "integer", "minimum": 0 },
+        "entries": { "type": "array", "items": { "type": "string" }, "description": "\"<Section>: <Name>\" in document order.", "examples": [["Characters: Biggus 2.0", "History: Kriegan Migration"]] }
       }
     },
     "item": {
@@ -115,12 +159,14 @@
     "summary": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["complete", "faithfulness", "ordering"],
-      "description": "Two independent sub-scores under a run-level complete. There is no combined top score. items[] is the source of truth.",
+      "required": ["complete", "faithfulness", "ordering", "claims"],
+      "description": "Two independent sub-scores under a run-level complete, plus claim-level totals. There is no combined top score. items[] is the source of truth.",
       "properties": {
         "complete": { "type": "boolean", "description": "false when any item was skipped (the model was off/unavailable, or a check degraded). Makes a provisional grade visibly provisional." },
         "faithfulness": { "$ref": "#/$defs/subscore" },
-        "ordering": { "$ref": "#/$defs/subscore" }
+        "ordering": { "$ref": "#/$defs/subscore" },
+        "claims": { "$ref": "#/$defs/claimSummary" },
+        "wof_only": { "$ref": "#/$defs/wofOnly" }
       }
     },
     "mechanicalGrader": {

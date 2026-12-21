@@ -69,3 +69,32 @@ def test_emitted_result_validates_against_schema():
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     result = build_result("w.md", _items(), _NOW, _MODEL_CFG)
     jsonschema.validate(json.loads(result_to_json(result)), schema)
+
+
+# --- overview + problems-first order --------------------------------------- #
+
+def _pc(slug, name, status, detail):
+    return Item(id=f"rubric.pc-marked.{slug}", description=f"{name!r} marked as PC (trailing *)",
+                engine=Engine.MODEL, status=status, evidence=Evidence(detail=detail))
+
+
+def test_items_are_problems_first_and_the_overview_groups_the_pcs():
+    items = [
+        Item(id="rubric.sections.locations", engine=Engine.MODEL, status=Status.PASS,
+             evidence=Evidence(detail="present")),
+        _pc("aerin", "Aerin", Status.NA, "character absent"),
+        _pc("ned", "Ned", Status.FAIL, "no trailing '*' marker"),
+        _pc("skjoldr", "Skjöldr Aldvarðr", Status.FAIL, "no trailing '*' marker ([REVIEW] split vote)"),
+    ]
+    result = build_result("w.md", items, _NOW, _MODEL_CFG)
+    assert [i.id for i in result.items] == ["rubric.pc-marked.ned", "rubric.pc-marked.skjoldr",
+                                            "rubric.pc-marked.aerin", "rubric.sections.locations"]
+    data = json.loads(result_to_json(result))
+    assert next(iter(data)) == "overview"
+    assert data["overview"] == ("2 fail; 1 of 3 applicable criteria pass. Group: pc-marked — 2 fail: "
+                                "\"no trailing '*' marker\" (Ned, Skjöldr Aldvarðr).")
+
+
+def test_a_runner_supplied_overview_is_kept():
+    result = build_result("w.md", _items(), _NOW, _MODEL_CFG, overview="Written by the runner.")
+    assert result.overview == "Written by the runner."

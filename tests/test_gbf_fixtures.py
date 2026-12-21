@@ -23,14 +23,16 @@ def _expected():
     return yaml.safe_load(_EXPECTED.read_text(encoding="utf-8"))
 
 
-def test_expected_yaml_lists_the_four_variants():
+def test_expected_yaml_lists_the_five_variants():
     exp = _expected()
-    assert set(exp) == {"faithful.md", "contradictions.md", "omissions.md", "reordered.md"}
+    assert set(exp) == {"faithful.md", "contradictions.md", "omissions.md", "reordered.md",
+                        "wrong_entity.md"}
     for spec in exp.values():
         assert "ordering" in spec and "faithfulness" in spec
 
 
-@pytest.mark.parametrize("variant", ["faithful.md", "contradictions.md", "omissions.md", "reordered.md"])
+@pytest.mark.parametrize("variant", ["faithful.md", "contradictions.md", "omissions.md", "reordered.md",
+                                     "wrong_entity.md"])
 def test_fixture_parses_and_contains_expected_entries(variant):
     text = (_FIXTURES / variant).read_text(encoding="utf-8")
     parsed = parse_wof(text)
@@ -49,5 +51,5 @@ def test_history_events_are_consistent_across_variants():
 
     base = hist_anchors("faithful.md")
     assert len(base) == 12
-    for variant in ("contradictions.md", "omissions.md", "reordered.md"):
+    for variant in ("contradictions.md", "omissions.md", "reordered.md", "wrong_entity.md"):
         assert hist_anchors(variant) == base, f"{variant} History anchors differ from faithful.md"

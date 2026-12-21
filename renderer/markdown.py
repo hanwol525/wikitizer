@@ -282,8 +282,28 @@ def render_history(events, cmap: CrosslinkMap, registry: FootnoteRegistry) -> st
     return "\n\n".join(blocks)
 
 
+def _is_declared_pc(character, mark_pcs: bool) -> bool:
+    """Whether to mark ``character`` as a player character: only when the run has a declared
+    party (``mark_pcs``) AND the character carries a player. With a party configured the
+    characters extractor stamps ``player_name`` from ``config/player_map.json`` for a declared
+    character and NULLS it for every other one, so a player name here means "declared". An
+    undeclared character the model merely guessed is a PC keeps ``is_pc`` (``--confirm-players``
+    discovers new PCs through it) but is never marked; without a party (``--no-player-map``)
+    nothing is -- the markup must never state a model's guess, or a PC status that came only
+    from a file the restricted copy excludes, as fact."""
+    if not mark_pcs or getattr(character, "is_pc", False) is not True:
+        return False
+    return bool((getattr(character, "player_name", None) or "").strip())
+
+
+def _pc_line(character) -> str:
+    """The opening line of a declared player character's entry: who plays them (the declared
+    ``player_name``). Deterministic -- no LLM ever writes or sees it."""
+    return f"{character.name} is {character.player_name.strip()}'s player character."
+
+
 def _render_entity(entity, anchor: str, cmap: CrosslinkMap,
-                   registry: FootnoteRegistry) -> str:
+                   registry: FootnoteRegistry, mark_pcs: bool = False) -> str:
     """Render ONE entity: a ### heading (with its <a id> stamped inline) plus a
     prose body and end-of-entity footnote markers.
 
@@ -298,7 +318,10 @@ def _render_entity(entity, anchor: str, cmap: CrosslinkMap,
     # not on a line of its own above it -- a raw-HTML line above the heading would
     # stop the "### " from being read as a heading. (The display renderer must pass
     # raw HTML through; already logged against the renderer-choice decision.)
-    heading = f'### <a id="{anchor}"></a>{entity.name}'
+    is_pc = _is_declared_pc(entity, mark_pcs)
+    # A declared player character is marked with a trailing "*" on its heading -- display only:
+    # the anchor and every cross-link surface come from the bare name, so nothing else sees it.
+    heading = f'### <a id="{anchor}"></a>{entity.name}' + ("*" if is_pc else "")
 
     # Body source: the prose agent's polished paragraph if it ran (`entity.prose`),
     # else the details joined into one paragraph with per-fact terminal periods
@@ -307,6 +330,12 @@ def _render_entity(entity, anchor: str, cmap: CrosslinkMap,
     # entity's own name inside its body doesn't link back to itself.
     raw_body = entity.prose if entity.prose else _smart_join_details(entity.details)
     body = add_crosslinks(raw_body, cmap, anchor)
+    if is_pc:
+        # The PC line goes in AFTER the cross-link pass, so a player's real name can never be
+        # linked to an in-world entity that happens to share it; and after the prose pass
+        # (this is the renderer), so the copyeditor never sees a player name.
+        lead = _pc_line(entity)
+        body = f"{lead} {body}" if body else lead
 
     # Footnote markers for the entity's quote pool, appended at the end of the body.
     refs = "".join(f"[^{registry.add(q)}]" for q in entity.supporting_quotes)
@@ -323,7 +352,7 @@ def _render_entity(entity, anchor: str, cmap: CrosslinkMap,
 
 
 def _render_entity_section(label: str, pairs, cmap: CrosslinkMap,
-                           registry: FootnoteRegistry) -> str:
+                           registry: FootnoteRegistry, mark_pcs: bool = False) -> str:
     """Render one whole entity SECTION: a "## {label}" header plus every entity
     under it, sorted alphabetically by name. Returns "" when there are no entities
     of this type, so the caller drops the section (never a bare empty header).
@@ -336,7 +365,7 @@ def _render_entity_section(label: str, pairs, cmap: CrosslinkMap,
     # Alphabetical by name; the anchor (always present, always unique) is the
     # tiebreak, so two same-named entries render in a stable order every run.
     rows = sorted(pairs, key=lambda p: (_alpha_key(p[0].name), p[1]))
-    bodies = "\n\n".join(_render_entity(ent, anchor, cmap, registry)
+    bodies = "\n\n".join(_render_entity(ent, anchor, cmap, registry, mark_pcs)
                          for ent, anchor in rows)
     return f"## {label}\n\n{bodies}"
 
@@ -345,11 +374,13 @@ def render_locations(pairs, cmap: CrosslinkMap, registry: FootnoteRegistry) -> s
     return _render_entity_section("Locations", pairs, cmap, registry)
 
 
-def render_characters(pairs, cmap: CrosslinkMap, registry: FootnoteRegistry) -> str:
-    # NOTE: Characters render uniformly with the other entities -- `is_pc` and
-    # `player_name` are intentionally not surfaced yet (stored-but-unrendered, like
-    # HistoryEvent.scope). A future phase can label PCs with their player.
-    return _render_entity_section("Characters", pairs, cmap, registry)
+def render_characters(pairs, cmap: CrosslinkMap, registry: FootnoteRegistry,
+                      mark_pcs: bool = False) -> str:
+    # Characters render like the other entities, except that a DECLARED player character gets
+    # a trailing "*" on its heading and an opening "{Name} is {player}'s player character."
+    # line (see `_is_declared_pc` / `_pc_line`). Off by default (fail-safe): only a caller that
+    # knows the run has a declared party passes `mark_pcs=True` (the orchestrator does).
+    return _render_entity_section("Characters", pairs, cmap, registry, mark_pcs)
 
 
 def render_organizations(pairs, cmap: CrosslinkMap, registry: FootnoteRegistry) -> str:
@@ -367,7 +398,7 @@ def render_people(pairs, cmap: CrosslinkMap, registry: FootnoteRegistry) -> str:
 
 
 def render_wiki(locations, characters, events, organizations, items, people,
-                common_words=None) -> str:
+                common_words=None, mark_pcs: bool = False) -> str:
     """Top-level: assemble the whole wiki markdown from the six reconciled lore
     lists. Builds the cross-link map ONCE over every entity + event, then renders
     each section in a FIXED order -- which is also the order footnote numbers get
@@ -448,7 +479,7 @@ def render_wiki(locations, characters, events, organizations, items, people,
         render_history(events, cmap, registry),
         render_people(people_pairs, cmap, registry),
         render_organizations(org_pairs, cmap, registry),
-        render_characters(char_pairs, cmap, registry),
+        render_characters(char_pairs, cmap, registry, mark_pcs),
         render_items(item_pairs, cmap, registry),
     ]
 
