@@ -312,3 +312,59 @@ def test_entity_heading_anchor_matches_its_own_name_across_types():
                       [Organization(name="Ironhold", details=[det("A hold.")])], [], [])
     assert '### <a id="riverton"></a>Riverton' in out
     assert '### <a id="ironhold"></a>Ironhold' in out
+
+
+# --- player characters: trailing "*" + "X is <player>'s player character." ------- #
+
+def test_a_pc_heading_is_starred_and_opens_with_its_player():
+    pc = Character(name="Ned", is_pc=True, player_name="Ryan", details=[det("He is a warforged.")])
+    out = render_wiki([], [pc], [], [], [], [], mark_pcs=True)
+    assert '### <a id="ned"></a>Ned*\n\nNed is Ryan\'s player character. He is a warforged.' in out
+    # Off by default (fail-safe): a caller that doesn't know about a declared party marks no one.
+    assert "player character" not in render_wiki([], [pc], [], [], [], [])
+
+
+def test_a_pc_with_no_declared_player_is_not_marked():
+    # A model-guessed PC (is_pc but no declared player_name) is never stated as one.
+    pc = Character(name="Ned", is_pc=True, details=[det("He is a warforged.")])
+    out = render_wiki([], [pc], [], [], [], [], mark_pcs=True)
+    assert '### <a id="ned"></a>Ned\n\nHe is a warforged.' in out
+    assert "player character" not in out and "Ned*" not in out
+
+
+def test_without_a_declared_party_no_pc_is_marked():
+    pc = Character(name="Ned", is_pc=True, player_name="Ryan", details=[det("He is a warforged.")])
+    out = render_wiki([], [pc], [], [], [], [], mark_pcs=False)
+    assert '### <a id="ned"></a>Ned\n\nHe is a warforged.' in out
+    assert "Ryan" not in out
+
+
+def test_an_npc_is_rendered_unchanged():
+    npc = Character(name="Jim", details=[det("He owns a shelf.")])
+    out = render_wiki([], [npc], [], [], [], [])
+    assert '### <a id="jim"></a>Jim\n\nHe owns a shelf.' in out
+    assert "player character" not in out
+
+
+def test_the_player_line_is_never_crosslinked():
+    # A tavern literally named "Sam's" would match inside "Sam's player character." if the PC
+    # line went in before the cross-link pass.
+    pc = Character(name="Kriggy", is_pc=True, player_name="Sam", details=[det("He fought.")])
+    tavern = loc("Sam's").model_copy(update={"details": [det("A tavern.")]})
+    out = render_wiki([tavern], [pc], [], [], [], [], mark_pcs=True)
+    assert "Kriggy is Sam's player character. He fought." in out
+    assert "[Sam's](#sams) player" not in out
+
+
+def test_a_non_pc_with_a_player_name_is_never_marked():
+    jim = Character(name="Jim", is_pc=False, player_name="Ryan", details=[det("He owns a shelf.")])
+    out = render_wiki([], [jim], [], [], [], [], mark_pcs=True)
+    assert "Jim*" not in out and "player character" not in out
+
+
+def test_the_pc_star_stays_out_of_the_anchor_and_links():
+    pc = Character(name="Ned", is_pc=True, player_name="Ryan", details=[det("A warforged.")])
+    other = Location(name="Tower", details=[det("Ned crashed through trees near it.")])
+    out = render_wiki([other], [pc], [], [], [], [], mark_pcs=True)
+    assert '<a id="ned"></a>Ned*' in out
+    assert "[Ned](#ned) crashed" in out           # the link target is the bare anchor

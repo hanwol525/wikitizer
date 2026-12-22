@@ -70,3 +70,37 @@ def test_emitted_result_matches_json_schema():
     items = [_mech("fc.anchors.unique-ids"), _model("fc.markers.tbd", Status.PASS)]
     result = build_result("w.md", items, NOW, MODEL_CFG)
     jsonschema.validate(json.loads(result_to_json(result)), schema)
+
+
+# --- overview + problems-first order --------------------------------------- #
+
+def test_items_are_problems_first_and_the_json_opens_with_the_overview():
+    items = [_mech("fc.anchors.unique-ids"), _mech("fc.links.resolve", Status.FAIL),
+             _model("fc.markers.tbd", Status.SKIPPED), _mech("fc.slugs.disambiguation", Status.PARTIAL),
+             _mech("fc.slugs.non-ascii", Status.NA)]
+    result = build_result("w.md", items, NOW, None)
+    assert [i.id for i in result.items] == ["fc.links.resolve", "fc.slugs.disambiguation",
+                                            "fc.markers.tbd", "fc.slugs.non-ascii",
+                                            "fc.anchors.unique-ids"]
+    data = json.loads(result_to_json(result))
+    assert next(iter(data)) == "overview"
+    # The template: Python's counts, then the groups -- FC checks drop "fc." and name no entity.
+    assert data["overview"] == ('1 fail, 1 partial, 1 skipped; 1 of 3 applicable criteria pass. '
+                                'Groups: links.resolve — 1 fail: "ok"; slugs.disambiguation — '
+                                '1 partial: "ok"; markers.tbd — 1 skipped: "ok".')
+
+
+def test_the_judge_sees_the_criterion_text_before_each_detail():
+    from evals.fc.emit import OVERVIEW_SPEC
+    item = FCItem(id="fc.markers.tbd", description="unmarked stubs that should be [TBD]",
+                  engine=Engine.MODEL, status=Status.FAIL,
+                  evidence=Evidence(detail="1 of 175 candidate(s) flagged", found="Emperor T"))
+    assert OVERVIEW_SPEC.detail(item) == ("unmarked stubs that should be [TBD]: "
+                                          "1 of 175 candidate(s) flagged | found: Emperor T")
+    assert OVERVIEW_SPEC.check(item) == "markers.tbd" and OVERVIEW_SPEC.member(item) is None
+
+
+def test_a_runner_supplied_overview_is_kept():
+    result = build_result("w.md", [_mech("fc.links.resolve", Status.FAIL)], NOW, None,
+                          overview="Written by the runner.")
+    assert result.overview == "Written by the runner."

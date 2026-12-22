@@ -36,6 +36,7 @@ confirmation review are the reconciler's / orchestrator's jobs (Phase 4.1+).
 """
 
 import logging
+import re
 from typing import Optional
 
 from pydantic import ValidationError
@@ -46,6 +47,16 @@ from models.message import Message
 from player_map import build_character_lookup, build_pronoun_lookup, declared_characters
 
 logger = logging.getLogger(__name__)
+
+# A first-person word in chat: "I"/"i", "I'm"/"Im", "I'ma"/"ima"/"I'mma"/"imma", "I've"/"Ive", "I'd",
+# "I'll", "my", "me", "myself" ("Id"/"Ill" need the apostrophe: "id" and "ill" are words). The guard in CharactersExtractor._speaks_for_another_pc uses it to spot a
+# player talking about THEIR OWN character. Case-insensitive; apostrophes straight or curly (iOS
+# curls a typed apostrophe). Deliberately NOT matched: "mine" (the noun: dwarves and their mines)
+# and the "i" of "i.e.". Known miss in the other direction: a regnal numeral ("Tiberius I") reads
+# as first person -- rare in chat, and dropping a fact is the safe direction.
+_FIRST_PERSON = re.compile(
+    r"(?<![\w'’])(?:i['’]?m+a|i['’]?m|i['’]?ve|i['’](?:d|ll)|my|me|myself|i(?!\.e\b))(?![\w'’])",
+    re.IGNORECASE)
 
 # Loud, human-actionable flag prefix (matches the reconciler's), so a player/character
 # conflation flag lands in the Phase 5.3 review funnel rather than drowning in routine
@@ -158,6 +169,10 @@ class CharactersExtractor(BaseExtractor):
         # character is authored with THAT character's pronouns (ground truth), not the
         # chat's. Empty for a non-declared character (no override).
         self._character_to_pronouns = build_pronoun_lookup(player_map or {})
+        # Every declared player (casefolded), for the first-person ownership guard in
+        # _build_entry: a player's "I"/"my" message describes THEIR character.
+        self._declared_players = {p.strip().casefold() for p in self._character_to_player.values()
+                                  if isinstance(p, str) and p.strip()}
         # Typo catch: a declared player who isn't a known real person is almost
         # certainly a config mistake -- warn once, but don't reject (the user's config
         # is the authority, and an over-strict rejection would just hide their edit).
@@ -192,6 +207,26 @@ class CharactersExtractor(BaseExtractor):
                 if hit is not None:
                     return list(hit)
         return []
+
+    def _speaks_for_another_pc(self, quote, declared_player: Optional[str]) -> bool:
+        """True when ``quote`` cannot be evidence about this character: the character is a
+        declared PC (``declared_player`` is its player), the quote is in the first person, and
+        its speaker is a DIFFERENT declared player. A player's "I"/"my" describes their own
+        character, so "Then ima be 90" from Skjöldr's player is not a fact about Kriggy -- the
+        extractor never sees who sent a message, and attached exactly that. False for an
+        undeclared character, a speaker who plays no declared character (usually the DM), the
+        character's own player, or a quote with no first-person word. A DM who ALSO plays a
+        declared character is a declared player like any other, so their first-person lines are
+        guarded too. Known cost: a player's "I think Kriggy is old" is dropped as well -- leaving
+        a fact out is the safe direction."""
+        if declared_player is None or not self._declared_players:
+            return False
+        speaker = (quote.speaker or "").strip().casefold()
+        if not speaker or speaker == declared_player.strip().casefold():
+            return False
+        if speaker not in self._declared_players:
+            return False
+        return bool(_FIRST_PERSON.search(quote.text))
 
     def _build_entry(self, raw: dict, batch: list[Message]) -> Optional[Character]:
         """Build one :class:`Character` from a single response object, or ``None``
@@ -286,6 +321,13 @@ class CharactersExtractor(BaseExtractor):
                                     detail_text=detail_text)
             if q is None:
                 # _resolve_quote already logged the specific reason; drop the detail.
+                continue
+            if self._speaks_for_another_pc(q, declared_player):
+                logger.warning(
+                    "%s Character %r: dropping detail %r -- its quote is in the first person "
+                    "and was written by %s, who plays a different declared character "
+                    "(quote: %r).", REVIEW_PREFIX, name, detail_text, q.speaker, q.text,
+                )
                 continue
             details_out.append(Detail(text=detail_text, source_files=[q.source_file]))
             if q not in quotes_out:

@@ -12,8 +12,9 @@ Serialization uses ``by_alias=True`` so ``Summary.n_pass`` emits the schema key 
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
+from evals.common import SCHEMA_VERSION
 from evals.common.models import (  # re-exported for FC call sites + tests
     Engine,
     Evidence,
@@ -49,13 +50,15 @@ class FCResult(BaseModel):
 
     ``eval`` is a ``Literal["fc"]`` const so this validates strictly as the FC instance of
     the shared envelope (rubric/gbf are sibling schemas). ``wof`` is the join key tying the
-    fc/rubric/gbf results for one run together.
+    fc/rubric/gbf results for one run together. ``overview`` is declared first so the JSON opens
+    with it (see ``evals.common.overview``).
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    overview: str = Field(min_length=1)
     eval: Literal["fc"] = "fc"
-    schema_version: str = "1.0"
+    schema_version: str = SCHEMA_VERSION
     wof: str
     graded_at: datetime
     graders: list[Grader]

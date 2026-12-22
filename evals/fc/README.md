@@ -67,6 +67,17 @@ the source of truth (a mismatch fails at emit time). Status is a **5-value** enu
 Every item carries `evidence` (terse on a pass, specific — line numbers + the offending value
 — on a fail/partial).
 
+**Reading a result.** The JSON opens with `overview`: one or two sentences on what failed and what
+the failures have in common. Python writes the first sentence, the counts (`81 fail; 194 of 275
+applicable criteria pass`). When the judge ran, it adds one sentence naming the shared thread
+(e.g. every player character lacks the same marker), written from Python's pre-counted groups and
+with no digits: Python owns every count, because a judge restating counts misquotes and overclaims
+them. Without the judge, or when its reply is unusable (malformed, a run-on, or containing a digit,
+after one retry), a template names the largest problem groups instead. `items[]` is ordered
+problems-first (`fail`, `partial`, `skipped`, `na`, `pass`) and in checklist order within each
+status. Both live in `evals/common/overview.py`, shared by FC, rubric, and GBF; neither
+changes a status or a score.
+
 ## The model (adjudicator)
 
 Default judge: **Qwen3.8-flash via OpenRouter**, **thinking OFF**, **non-greedy** (temp `0.6`;
@@ -82,7 +93,8 @@ and (all optional, swappable) `WIKITIZER_FC_MODEL` (default `qwen/qwen3.8-flash`
 exact provider slug), `WIKITIZER_FC_TEMPERATURE` (default `0.6`), `WIKITIZER_FC_VOTES`
 (default `3`, kept odd). Candidates are judged in **batches of 20**, each batch `--votes`
 times, and a per-candidate majority is taken. A wrong-length vote is discarded, a batch whose
-votes are all malformed fails the check closed, and a split vote logs `[REVIEW]`. The batching
+votes are all malformed is halved and re-asked (up to two levels) and only then fails the check
+closed, and a split vote logs `[REVIEW]`. The batching
 matters: a flash-sized judge asked for 150 verdicts in one reply miscounts, every vote is
 discarded, and the check fails closed without grading anything.
 

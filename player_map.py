@@ -15,13 +15,15 @@ Canonical shape (``config/player_map.json``) -- a LIST of character entries::
     ]
 
 Per entry: ``player`` (a speaker_map value) · ``main_name`` (required -- the DISPLAY/heading
-name, a first name OR a nickname) · ``last_name`` (nullable; RECOGNITION-ONLY, never displayed)
+name, a first name OR a nickname) · ``last_name`` (nullable; used for recognition, and appended
+to a PC headed by its bare main name -- ``Reconciler.complete_declared_surnames``)
 · ``aliases`` (nullable) · ``pronouns`` (nullable -> defaults ``["they","them"]``). Two entries
 may share a ``player`` (a player with more than one PC).
 
 Recognition (the extractor's lookup + the reconciler's declared-merge floor) matches on the
 CROSS-PRODUCT ``{main_name UNION aliases} x {"", last_name}`` -- so "Kriggy", "Krigius",
-"Kriggy Krieger", and "Krigius Krieger" all fold, while the heading stays ``main_name``.
+"Kriggy Krieger", and "Krigius Krieger" all fold. The heading defaults to ``main_name``; a later
+deterministic pass appends ``last_name`` when the heading is that bare main name.
 
 Back-compat: the old dict forms ``{player: {main_name, aliases}}`` / ``{player: [names]}`` /
 ``{player: name}`` still load -- each becomes one entry per player (``last_name=None``, default
@@ -243,5 +245,6 @@ def declared_groups_with_players(player_map) -> list:
 def declared_groups(player_map) -> list:
     """The recognition name-lists for the reconciler's declared-merge floor -- one per declared
     character (see :func:`declared_groups_with_players`). Membership is order-independent (the
-    caller set-ifies for lookup); the heading defaults to that character's ``main_name``."""
+    caller set-ifies for lookup); the heading defaults to that character's ``main_name`` (which
+    ``Reconciler.complete_declared_surnames`` later completes with the declared ``last_name``)."""
     return [names for _, _, names in declared_groups_with_players(player_map)]

@@ -5,7 +5,8 @@ only the group knows, so the pipeline REQUIRES this file (build it before runnin
 It reads the speaker map (build that first), lists each real person, and captures their
 player-character(s): a main name (heading), an optional last name (pairs with the main +
 alias names for recognition -- "Kriggy"/"Krigius"/"Kriggy Krieger"/"Krigius Krieger" all
-fold), optional aliases, and pronouns (default they/them). A person may have several PCs.
+fold -- and is added to a PC headed by its bare main name, "Aerin" -> "Aerin Wakestrider"),
+optional aliases, and pronouns (default they/them). A person may have several PCs.
 
 Run it after the speaker map, then point the pipeline at the result::
 

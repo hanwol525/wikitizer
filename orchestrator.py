@@ -29,6 +29,8 @@ from agents.prose_agent import (
     ProseAgent, build_deconflation_map, deconflate_entities, deconflate_events)
 from renderer.markdown import render_wiki
 from exclusion import validate_exclusions, filter_entities
+from player_map import declared_characters
+from text_norm import name_key
 
 # The five noun entity types (History is handled separately: extracted in the parallel
 # fan-out, ordered by the timeline pass). Fixed order so the concatenated inbound-mention
@@ -42,6 +44,52 @@ logger = logging.getLogger(__name__)
 # log noise. Only the degrade-and-continue logs use it -- an abort (a crash) is
 # unmissable on its own and doesn't need flagging.
 REVIEW_PREFIX = "[REVIEW]"
+
+
+def _declared_surfaces(declared) -> tuple:
+    """(exact lowercased names, ``name_key`` folds) of every declared recognition name."""
+    exact = {n for dc in declared for n in dc.recognition}
+    return exact, {name_key(n) for n in exact} - {""}
+
+
+def _undeclared_indices(characters, surfaces) -> set:
+    """Positions of the characters that carry a player but whose name and aliases include no
+    declared name (exact lowercase, or ``name_key`` fold). With no declared names at all, every
+    character carrying a player -- a model's guess has no provenance, so nothing proves it public.
+
+    Why: a PC known publicly only under a disguise ("the Hooded Stranger", tied to the declared
+    "Kriggy" only in an excluded file) keeps its player_name -- and the declared pronouns -- through
+    the carve. Left alone, the restricted copy would star and label it, and its prose pass would
+    rewrite "Sam's character" into the disguise and re-gender it to the declared pronouns. The
+    decision is made on names BEFORE a prose pass (de-conflation may rewrite them) and applied by
+    position (both prose stages keep order and length)."""
+    exact, folded = surfaces
+    out = set()
+    for i, c in enumerate(characters):
+        if not getattr(c, "player_name", None):
+            continue
+        if exact:
+            names = [c.name] + [a.text for a in c.aliases]
+            if any(n.strip().lower() in exact or (name_key(n) and name_key(n) in folded)
+                   for n in names):
+                continue
+        out.add(i)
+    return out
+
+
+def _clear_players(characters, indices) -> list:
+    """Copies with the player AND the declared pronouns cleared at ``indices`` (``is_pc`` kept)."""
+    return [c.model_copy(update={"player_name": None, "pronouns": []}) if i in indices else c
+            for i, c in enumerate(characters)]
+
+
+def _unmark_undeclared(characters, player_map) -> list:
+    """Clear the player and declared pronouns from every character whose names include no
+    declared name -- or, with no declared party, from every character carrying a player (see
+    ``_undeclared_indices``). Never mutates; ``is_pc`` is kept (``--confirm-players`` reads the
+    full doc's own, unmodified list)."""
+    surfaces = _declared_surfaces(declared_characters(player_map or []))
+    return _clear_players(characters, _undeclared_indices(characters, surfaces))
 
 
 def _history_pipeline(messages, history_extractor, reconciler, current_year=None):
@@ -346,6 +394,20 @@ class Orchestrator:
             logger.error("%s cross-type resolution failed; keeping all types as-is. %s",
                          REVIEW_PREFIX, exc)
 
+        # Declared-surname completion: a PC headed by its bare declared main name ("Aerin")
+        # gets its declared last name ("Aerin Wakestrider"). Deterministic, and AFTER the
+        # cross-type pass on purpose, which groups entities on the names the chat used. Runs
+        # even when a type had a single entry (reconcile() short-circuits those). Contained:
+        # a failure keeps the headings as they were.
+        try:
+            reconciled["characters"] = reconciler.complete_declared_surnames(
+                reconciled["characters"],
+                other_names=[s for t, es in reconciled.items() if t != "characters"
+                             for e in es for s in [e.name] + [a.text for a in e.aliases]])
+        except Exception as exc:
+            logger.error("%s declared-surname completion failed; keeping headings as-is. %s",
+                         REVIEW_PREFIX, exc)
+
         # Log-only [REVIEW] flag for a character detail whose leading subject is a DIFFERENT
         # character (the CJ-on-Aerin backstory bleed) -- now that the full roster is known.
         # Never drops; a bad flag pass must not sink the run, so it's contained.
@@ -364,6 +426,22 @@ class Orchestrator:
             )
             # leave `events` as the reconciled-but-unordered list (timeline fields None)
 
+        # The declared party, parsed once (``_build_agents`` already validated the config).
+        # Whether the run HAS one comes from the parsed party, never the raw config's truthiness
+        # ({"Sam": []} is truthy but declares no one). It gates all PC markup.
+        declared = declared_characters(config.player_map or [])
+        has_party = bool(declared)
+        surfaces = _declared_surfaces(declared)
+
+        # The reconciled set BEFORE the full doc's prose pass, for the restricted carve below:
+        # the full pass's de-conflation rewrites player names into character names using links
+        # an excluded file may be the only source of, so the restricted copy must start from
+        # the un-rewritten text and run its own de-conflation over what survived the carve.
+        pre_prose = dict(reconciled)
+        # Which full-doc characters lose their PC markup: decided on the names BEFORE the prose
+        # pass (de-conflation may rewrite a name), applied to the polished list by position.
+        full_unmark = _undeclared_indices(reconciled["characters"], surfaces) if has_party else set()
+
         # --- 5. Prose polish (full doc): rewrite terse/redundant bodies into clean,
         #        de-duplicated, de-conflated prose. Runs AFTER reconcile+order_history.
         #        Degrades to un-polished on failure (renderer falls back to the join). ---
@@ -372,16 +450,18 @@ class Orchestrator:
         # --- 6. Render the FULL doc. ---
         full = render_wiki(
             locations=reconciled["locations"],
-            characters=reconciled["characters"],
+            characters=_clear_players(reconciled["characters"], full_unmark),
             events=events,
             organizations=reconciled["organizations"],
             items=reconciled["items"],
             people=reconciled["people"],
             common_words=config.crosslink_words,
+            mark_pcs=has_party,
         )
 
         # --- 7. If exclusions were requested, build the RESTRICTED doc too. ---
-        # Entities are CARVED from the finished lore (no re-extraction). History is
+        # Entities are CARVED from the reconciled lore as it stood BEFORE the full doc's prose
+        # pass (`pre_prose`; no re-extraction), so no full-doc de-conflation rewrite reaches it. History is
         # RE-RUN over the messages minus the excluded files -- so a secret can't be
         # woven into a description, because the extractor never sees it. The prose pass
         # runs on the CARVED entities (post-exclusion), so it can only ever polish facts
@@ -392,7 +472,12 @@ class Orchestrator:
         if exclude_sources:
             excluded = set(exclude_sources)   # bare filenames; validated above
             restricted_messages = [m for m in filtered if m.source_file not in excluded]
-            carved = {t: filter_entities(reconciled[t], excluded) for t in NOUN_TYPES}
+            carved = {t: filter_entities(pre_prose[t], excluded) for t in NOUN_TYPES}
+            # A PC whose surviving names include no declared name (its tie to the party came only
+            # from an excluded file) loses its player BEFORE the restricted prose pass, so that
+            # pass's de-conflation can't state the tie either ("Sam's character" -> the disguise).
+            carved["characters"] = _clear_players(
+                carved["characters"], _undeclared_indices(carved["characters"], surfaces))
             r_events = _history_pipeline(restricted_messages, extractors["history"],
                                          reconciler, current_year=config.current_year)
             carved, r_events = _apply_prose(prose_agent, carved, r_events)
@@ -404,6 +489,7 @@ class Orchestrator:
                 items=carved["items"],
                 people=carved["people"],
                 common_words=config.crosslink_words,
+                mark_pcs=has_party,
             )
 
         # Surface the discovered player characters (post-merge names/aliases + assigned

@@ -122,7 +122,9 @@ def test_one_unparseable_batch_fails_closed_and_names_its_lines():
         def complete(self, system, user):
             return "not json" if "E20" in user else super().complete(system, user)
 
-    item = _Judge(SecondBatchBroken(), votes=3).judge("c.tbd", cands, *_TBD)
+    judge = _Judge(SecondBatchBroken(), votes=3)
+    judge.split_retry_depth = 0                      # no rescue: the whole batch fails closed
+    item = judge.judge("c.tbd", cands, *_TBD)
     assert item.status == Status.FAIL
     assert "[REVIEW]" in item.evidence.detail and "1 of 2 batch" in item.evidence.detail
     assert item.evidence.lines == list(range(21, 26))
@@ -207,6 +209,7 @@ def test_record_batches_abstain_and_fail_closed_per_batch(caplog):
         "junk", "{}", "also junk",                  # batch 2: every vote malformed -> None
     ]), votes=3)
     adj.batch_size = 2
+    adj.split_retry_depth = 0                        # no rescue: batch 2 fails closed whole
     caplog.set_level(logging.INFO, logger="evals.common.adjudicator")
     batches = adj._vote_record_batches("sys", ["a", "b", "c", "d"], label="demo check")
     assert len(batches[0].votes) == 2 and batches[1].votes is None
@@ -217,3 +220,65 @@ def test_record_batches_abstain_and_fail_closed_per_batch(caplog):
     assert "demo check: 4 item(s) in 2 batch(es) (2/2)" in messages
     assert any("[REVIEW] demo check: no parseable verdicts for batch 2 of 2 (items 3-4)" in m
                for m in messages)
+
+
+# --- rescue: a batch with no usable vote is halved and re-asked before failing closed --------- #
+
+def test_a_failed_batch_is_halved_and_rescued(caplog):
+    # The judge breaks on any prompt holding more than 2 items of the second batch, as a small
+    # model does on a batch it can't count; halving gets 3-item then 2-item pieces through.
+    cands = [{"name": f"E{i}", "body": "x", "lineno": i + 1} for i in range(25)]
+
+    class BigSecondBatchBroken(SizedFake):
+        def complete(self, system, user):
+            n = sum(1 for line in user.splitlines() if line[:1].isdigit())
+            if "E20" in user and n > 3:
+                self.calls.append((system, user))
+                return "Sorry, I can't produce that list."
+            return super().complete(system, user)
+
+    caplog.set_level(logging.WARNING, logger="evals.common.adjudicator")
+    fake = BigSecondBatchBroken()
+    item = _Judge(fake, votes=3).judge("c.tbd", cands, *_TBD)
+    assert item.status == Status.PASS                       # rescued, not failed closed
+    sizes = [sum(1 for ln in u.splitlines() if ln[:1].isdigit()) for _, u in fake.calls[::3]]
+    assert sizes == [20, 5, 3, 2]                            # 5 -> halves of 3 and 2
+    assert all(u.splitlines()[1].startswith("1. ") for _, u in fake.calls)   # batch-local numbering
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("c.tbd: no parseable verdicts for items 21-25" in m and "Sorry, I can't" in m
+               and "retrying as two halves" in m for m in messages)
+
+
+def test_rescue_stops_at_its_depth_and_fails_closed():
+    # Always broken: 20 -> 10 -> 5 at depth 2, then the 5-item pieces fail closed.
+    cands = [{"name": f"E{i}", "body": "x", "lineno": i + 1} for i in range(20)]
+    fake = FakeModelClient([])                               # every reply is "" -> unparseable
+    item = _Judge(fake, votes=1).judge("c.tbd", cands, *_TBD)
+    assert item.status == Status.FAIL and "[REVIEW]" in item.evidence.detail
+    assert "4 of 4 batch" in item.evidence.detail           # the four 5-item pieces
+    assert item.evidence.lines == list(range(1, 21))
+    assert len(fake.calls) == 1 + 2 + 4                      # the batch, its halves, their halves
+
+
+def test_one_item_batches_are_never_split():
+    fake = FakeModelClient([])
+    item = _Judge(fake, votes=2).judge("c.tbd", [{"name": "E0", "body": "x", "lineno": 7}], *_TBD)
+    assert item.status == Status.FAIL and item.evidence.lines == [7]
+    assert len(fake.calls) == 2                              # just its own votes, no re-ask
+
+
+def test_record_batches_rescue_restarts_numbering_in_each_half():
+    class BreaksOnFour(FakeModelClient):
+        def complete(self, system, user):
+            self.calls.append((system, user))
+            n = sum(1 for line in user.splitlines() if line[:1].isdigit())
+            return "junk" if n == 4 else records(*[{"x": True}] * n)
+
+    fake = BreaksOnFour([])
+    adj = BaseAdjudicator(fake, votes=1)
+    adj.batch_size = 4
+    batches = adj._vote_record_batches("sys", ["a", "b", "c", "d"], head="H\n", base=0)
+    assert [(b.start, b.stop) for b in batches] == [(0, 2), (2, 4)]
+    assert all(b.votes is not None for b in batches)
+    assert [k for _v, k in adj._per_item_votes(batches)] == [0, 1, 0, 1]
+    assert fake.calls[2][1] == "H\n0. c\n1. d"              # the second half numbers from base

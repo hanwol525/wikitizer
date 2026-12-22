@@ -1,5 +1,6 @@
 """Orchestration: parse a WOF, run the all-model rubric checks (or emit every criterion
-``skipped`` when the model is off/unavailable), and build the ``RubricResult``.
+``skipped`` when the model is off/unavailable), write the opening overview, and build the
+``RubricResult``.
 
 Error policy mirrors the pipeline's "degrade toward less-complete, never corrupt": a
 request-time error on one check emits ``skipped`` items for exactly that check's criteria +
@@ -15,10 +16,11 @@ from typing import List, Optional, Tuple
 
 from evals.common import DEFAULT_MODEL, DEFAULT_PROVIDER, DEFAULT_TEMPERATURE
 from evals.common.models import Engine, Evidence, Item, Status
+from evals.common.overview import write_overview
 from evals.common.parse import parse_wof
 from evals.rubric import ENTITY_CATEGORIES
 from evals.rubric.adjudicator import RubricAdjudicator
-from evals.rubric.emit import build_result
+from evals.rubric.emit import OVERVIEW_SPEC, build_result
 from evals.rubric.models import RubricResult
 from evals.rubric.resolve import (
     cited_quotes,
@@ -207,8 +209,10 @@ def grade(wof_text: str, wof_name: str, rubric, votes: int = 3, use_model: bool 
                 logger.warning("[REVIEW] rubric sourcing %s %r errored (%s); skipping", token, r.name, exc)
                 items.append(_skipped_item(cid, desc, f"[REVIEW] check errored: {exc}"))
 
+    # Id order here; build_result then sorts problems-first, keeping this order within a status.
     items.sort(key=lambda it: it.id)
-    return build_result(wof_name, items, now, model_cfg)
+    overview = write_overview(items, OVERVIEW_SPEC, model_client)
+    return build_result(wof_name, items, now, model_cfg, overview=overview)
 
 
 def grade_file(path, rubric, votes: int = 3, use_model: bool = True, model_client=None,

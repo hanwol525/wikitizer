@@ -51,3 +51,24 @@ def test_empty_bucket_scores_none_and_zero_display():
     assert s.faithfulness.score_display == "0/0"
     # ordering na -> also 0 applicable
     assert s.ordering.applicable == 0 and s.ordering.score is None
+
+
+def test_claim_summary_sums_counted_items_and_computes_recall():
+    from evals.common.models import ClaimCounts
+    from evals.gbf.scoring import claim_summary
+
+    def counted(cid, status, a, o, c):
+        return Item(id=cid, engine=Engine.MODEL, status=status,
+                    evidence=Evidence(detail="d", claims=ClaimCounts(affirmed=a, omitted=o,
+                                                                     contradicted=c, extra=2,
+                                                                     conflicting=1)))
+    items = [counted("gbf.faithfulness.a", Status.PASS, 3, 0, 0),
+             counted("gbf.faithfulness.b", Status.PARTIAL, 1, 3, 0),
+             counted("gbf.faithfulness.c", Status.FAIL, 2, 0, 1),
+             _it("gbf.faithfulness.d", Status.NA),              # unmatched: no counts, not counted
+             _it("gbf.ordering", Status.PASS)]
+    s = build_gbf_summary(items).claims
+    assert (s.entries, s.affirmed, s.omitted, s.contradicted, s.total) == (3, 6, 3, 1, 10)
+    assert s.recall == 0.6
+    assert s.conflicting == 3                                  # outside total: not gold claims
+    assert claim_summary([]).recall is None and claim_summary([]).total == 0

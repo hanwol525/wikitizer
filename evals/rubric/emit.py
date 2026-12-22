@@ -7,22 +7,41 @@ grader presence.
 
 Serialization mirrors FC's ``exclude_none`` + re-add-nullable-score subtlety, but re-adds
 BOTH nullable-but-required sub-score ``score`` fields.
+
+The result opens with its ``overview`` and lists ``items`` problems-first (fail, partial,
+skipped, na, pass; id order within a status) -- see ``evals.common.overview``. ``OVERVIEW_SPEC``
+uses the shared per-entity defaults (``rubric.pc-marked.ned`` -> check ``pc-marked``, entity Ned).
 """
 
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from evals.common.models import ModelGrader
+from evals.common.overview import OverviewSpec, order_by_status, write_overview
 from evals.rubric.models import Item, RubricResult
 from evals.rubric.scoring import build_rubric_summary
 
+OVERVIEW_SPEC = OverviewSpec(
+    eval_name="rubric",
+    context=("The rubric checks a generated campaign wiki against a required checklist: sections and "
+             "entities present (sections.*, presence.<category>.*), each player character stated as a "
+             "PC (pc-stated.*) and marked with a trailing '*' on its heading (pc-marked.*), and each "
+             "entity's claims backed by its own cited footnote quotes (sourcing.<category>.*). The "
+             "group names are entity names."),
+)
 
-def build_result(wof: str, items: List[Item], now: datetime, model_cfg: dict) -> RubricResult:
+
+def build_result(wof: str, items: List[Item], now: datetime, model_cfg: dict,
+                 overview: Optional[str] = None) -> RubricResult:
+    """Assemble the result. ``overview`` is the runner's (possibly model-written) summary; when
+    it is not given, the template summary is used, so a result always opens with one."""
     graders = [ModelGrader(**model_cfg)]
     summary = build_rubric_summary(items)          # derives ``complete`` from the items
-    return RubricResult(wof=wof, graded_at=now, graders=graders, summary=summary, items=items)
+    return RubricResult(overview=overview or write_overview(items, OVERVIEW_SPEC), wof=wof,
+                        graded_at=now, graders=graders, summary=summary,
+                        items=order_by_status(items))
 
 
 def result_to_json(result: RubricResult) -> str:

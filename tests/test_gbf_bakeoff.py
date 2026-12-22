@@ -14,7 +14,7 @@ returns ``partial`` (omitted gold claims) where a label optimistically says ``pa
 ``_faith_class``). The asserted number is that fail-aware agreement (does the judge catch
 contradictions and not hallucinate them); the strict 3-way exact-match agreement + the partial<->pass
 "slips" are printed for calibration but never fail the build. Because that fail-aware bar is clearable
-by a contradiction-BLIND judge (the fixtures fold to ~18 "ok" vs 2 "fail"), the bake-off ALSO asserts a
+by a contradiction-BLIND judge (the fixtures fold to ~20 "ok" vs 4 "fail"), the bake-off ALSO asserts a
 contradiction-recall floor -- the best candidate must flag every entry labeled `fail`.
 """
 
@@ -136,7 +136,7 @@ def _agreement(graded, expected):
 def _contradiction_recall(graded, expected):
     """Return (hits, total, missed): of the entries LABELED ``fail`` (real, blatant contradictions),
     how many did the judge return ``fail``? This is the ONE thing the fail-aware >=0.5 bar can't
-    measure -- the fixtures fold to ~18 "ok" vs 2 "fail", so a contradiction-BLIND judge (all pass)
+    measure -- the fixtures fold to ~20 "ok" vs 4 "fail", so a contradiction-BLIND judge (all pass)
     still clears 0.5. So the bake-off also asserts the best candidate recalls every contradiction."""
     hit = tot = 0
     missed = []
@@ -215,7 +215,7 @@ def test_bakeoff_reports_agreement_and_ordering_is_deterministic(capsys):
     # The bake-off asserts on the fail-aware axis: catching contradictions (and not hallucinating
     # them) is the judge's real job; a partial-vs-pass slip on an abridged fixture is not a failure.
     assert best_faith >= 0.5, f"best fail-aware faithfulness agreement was only {best_faith:.0%}"
-    # ...but the >=0.5 bar alone is clearable by a contradiction-blind judge (~18 "ok" vs 2 "fail"), so
+    # ...but the >=0.5 bar alone is clearable by a contradiction-blind judge (~20 "ok" vs 4 "fail"), so
     # ALSO require the best candidate to actually catch every labeled contradiction. These fixtures are
     # blatant (a relocated city denying its family tie; a bodyguard rewritten as the prince's son), so a
     # usable judge must flag them; a miss here is a real judge-selection failure, not fixture noise.

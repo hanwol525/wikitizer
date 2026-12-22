@@ -15,6 +15,7 @@ batching (de-dup needs the whole list at once) and no new quotes to verify.
 import json
 import logging
 import re
+import unicodedata
 from collections import Counter
 from typing import Optional
 
@@ -788,6 +789,114 @@ def _strip_aliases(entity, names_lower):
     return entity.model_copy(update={"aliases": kept})
 
 
+def _surface_key(text: str) -> str:
+    """Case-insensitive surface identity of a name: NFC + strip + casefold. Unlike ``_name_key``
+    it keeps accents and apostrophes. Used for IDENTITY questions (is this heading the main name,
+    a player's name, someone else's name) when the fold would lose letters."""
+    return unicodedata.normalize("NFC", (text or "").strip()).casefold()
+
+
+def _exact_key(text: str) -> str:
+    """Exact surface of a name: NFC + strip, case kept. Alias bookkeeping uses this, because the
+    cross-linker treats each spelling -- case included, for short names and lowercase mentions --
+    as its own link surface: "AERIN" and "Aerin" are kept as two aliases."""
+    return unicodedata.normalize("NFC", (text or "").strip())
+
+
+def _fold_is_lossless(text: str) -> bool:
+    """True when ``_name_key`` keeps every word of ``text``: each whitespace token folds to
+    something. A word in a script the fold empties (Greek, CJK, ...) makes it lossy -- "Kim 太郎"
+    would fold to just "kim"."""
+    tokens = (text or "").split()
+    return bool(tokens) and all(_name_key(t) for t in tokens)
+
+
+def _ident_key(text: str) -> str:
+    """``_name_key`` (accent/apostrophe/case-insensitive) when the fold is lossless, else the exact
+    casefolded surface -- so names in a script the fold drops never collapse into each other or
+    into a shorter Latin part."""
+    return _name_key(text) if _fold_is_lossless(text) else _surface_key(text)
+
+
+_LEADING_THE = re.compile(r"(?i:the)\s+(.+)")
+
+
+def _cross_key(text: str) -> str:
+    """The identity the cross-linker matches on: like ``renderer.crosslink._split_article`` it
+    strips ONLY a leading "the" (+ whitespace) from the raw text, then ``_ident_key`` -- so "The
+    Sparrow" and "Sparrow" claim one surface, "The 太郎" claims "太郎", and "The An Lushan" claims
+    "An Lushan" exactly as the linker does."""
+    t = (text or "").strip()
+    m = _LEADING_THE.match(t)
+    return _ident_key(m.group(1) if m else t)
+
+
+def _display_part(part: str) -> str:
+    """A config-typed name part as it should display: an all-lowercase part gets each space- or
+    hyphen-separated word capitalized at its first letter only ("ka'reth" -> "Ka'reth", like the
+    renderer's display rule; "mary-jane" -> "Mary-Jane"); anything with capitals is kept as typed
+    ("von Krieg", "McDonald")."""
+    part = part.strip()
+    if not part.islower():
+        return part
+    return " ".join("-".join(w[:1].upper() + w[1:] for w in tok.split("-")) for tok in part.split(" "))
+
+
+def _complete_declared_surname(entity, last_name, base=None):
+    """Append the declared last name to a PC heading ("Aerin" -> "Aerin Wakestrider"), built on
+    ``base`` (the declared main name's own spelling) when given, so a chat spelling such as
+    "aerin" never leaks into the completed heading; an all-lowercase config part is capitalized
+    (``_display_part``). The surname is user-declared ground truth, like the main name, so it may
+    complete the heading even though no chat file spelled the full form. The caller decides WHEN
+    (see ``Reconciler.complete_declared_surnames``); this only builds the result. Alias identity
+    is the EXACT surface (``_exact_key``, case kept), because each spelling is its own cross-link
+    surface:
+
+    * the old heading becomes an alias carrying its own sources -- or, when an alias already has
+      its exact text, its sources are unioned into that alias;
+    * an alias with the new heading's exact text is absorbed: it leaves the aliases and its sources
+      join the heading's ``name_sources``;
+    * any other spelling of the new heading (case, accents, apostrophes) stays an alias -- its own
+      surface -- and its sources also join ``name_sources``: it proves the same name public. Only
+      when the fold keeps every word of the name (``_fold_is_lossless``): a word the fold drops
+      would make a partial name look like the whole one;
+    * otherwise the new heading keeps the old heading's ``name_sources`` -- the surname comes from
+      the config, not from any chat file, so it adds nothing secret, and the ``--exclude-sources``
+      carve treats the new heading as it treated the old one.
+
+    No-op without a declared last name, or when the heading already contains it as a whole word
+    (folded by ``_name_key`` when the fold is lossless; else by exact casefolded text)."""
+    if not last_name or not last_name.strip():
+        return entity
+    last = last_name.strip()
+    name = entity.name.strip()
+    if _fold_is_lossless(last):
+        if re.search(rf"(?<!\S){re.escape(_name_key(last))}(?!\S)", _name_key(name)):
+            return entity
+    elif _surface_key(last) in _surface_key(name):
+        return entity
+    head = (base or name).strip()
+    new_name = f"{_display_part(head)} {_display_part(last)}"
+    new_exact, new_key = _exact_key(new_name), _name_key(new_name)
+    absorbed = [a for a in entity.aliases if _exact_key(a.text) == new_exact]
+    kept = [a for a in entity.aliases if _exact_key(a.text) != new_exact]
+    fold_keeps_all = _fold_is_lossless(head) and _fold_is_lossless(last)
+    variants = [a for a in kept if fold_keeps_all and _name_key(a.text) == new_key]
+    old_exact = _exact_key(name)
+    twin = next((a for a in kept if _exact_key(a.text) == old_exact), None)
+    if twin is None:
+        kept = [Alias(text=name, source_files=list(entity.name_sources))] + kept
+    else:
+        merged = _dedup_preserve_order(list(twin.source_files) + list(entity.name_sources))
+        kept = [a.model_copy(update={"source_files": merged}) if a is twin else a for a in kept]
+    name_sources = _dedup_preserve_order(
+        list(entity.name_sources) + [sf for a in absorbed + variants for sf in a.source_files])
+    logger.debug("Reconciler[Character]: declared surname completes heading %r -> %r.",
+                 name, new_name)
+    return entity.model_copy(update={"name": new_name, "aliases": kept,
+                                     "name_sources": name_sources})
+
+
 def _merge_declared_characters(entries, label, groups, player_keys=None, possible_dup_names=None,
                                main_names=None, pronouns=None):
     """Deterministically merge the Character entries the user DECLARED as one character
@@ -925,6 +1034,7 @@ def _merge_declared_characters(entries, label, groups, player_keys=None, possibl
         (a fresh list per entity). A no-op when no pronouns are configured for that group."""
         p = pronouns[gi] if pronouns and gi < len(pronouns) else None
         return c.model_copy(update={"pronouns": list(p)}) if p else c
+
 
     out = []
     for kind, val in plan:
@@ -2221,6 +2331,72 @@ class Reconciler(BaseAgent):
     # Cross-type resolution -- one LLM call after per-type reconcile. The model
     # names the correct type(s) per conflicted name; Python folds + drops.
     # ----------------------------------------------------------------------- #
+
+    def complete_declared_surnames(self, characters: list, other_names=()) -> list:
+        """Give each declared PC headed by its bare declared MAIN NAME the declared last name,
+        spelled as declared ("aerin" -> "Aerin Wakestrider"; see ``_complete_declared_surname``).
+        Deterministic, no LLM. The orchestrator runs it AFTER ``resolve_cross_type`` (which groups
+        entities on the names the chat used) and for every run, including the single-character
+        runs that ``reconcile`` short-circuits.
+
+        Conservative on purpose -- a heading is completed only when ALL hold:
+          * exactly one declared character recognizes the entity (its name or an alias, the same
+            exact recognition the declared floor uses);
+          * the heading IS that character's main name (``_ident_key``: accent/apostrophe/case-
+            insensitive), so a cover name ("Ambrose Chamberlain"), a nickname alias, or an
+            already-full name is never touched;
+          * the heading is not a declared player's own name (a mis-titled phantom stays as is), and
+            no word of the last name is one either -- the prose pass rewrites player names inside
+            every heading ("Aerin Morgan" would become "Aerin Kriggy" when Morgan plays Kriggy);
+          * no OTHER entity claims the bare name or the completed one, compared the way the
+            cross-linker matches (``_cross_key``: leading article stripped) over the other
+            characters' names and aliases and ``other_names`` (the orchestrator passes every other
+            type's names and aliases). Completing would demote the bare name to an alias, and the
+            linker's name-beats-alias rule would then send every bare mention of the PC to that
+            other entity (or a shared alias would go ambiguous and lose a correct link); left
+            alone, the PC's name keeps the surface;
+          * a last name is declared.
+        No declared party -> the list comes back unchanged."""
+        if not self._declared:
+            return list(characters)
+        player_names = [dc.player.strip() for dc in self._declared if dc.player.strip()]
+        players = {_ident_key(p) for p in player_names}
+        # The prose pass's de-conflation matches a player name at any non-word boundary,
+        # case-insensitively -- hyphens and apostrophes are boundaries ("O'Ryan", "Morgan-Smith").
+        player_res = [re.compile(rf"(?<!\w){re.escape(p)}(?!\w)", re.IGNORECASE) for p in player_names]
+        taken = {_cross_key(n) for n in other_names if n and n.strip()}
+        owners = {}                                   # cross key -> {id(character), ...}
+        for c in characters:
+            for surface in [c.name] + [a.text for a in c.aliases]:
+                if surface and surface.strip():
+                    owners.setdefault(_cross_key(surface), set()).add(id(c))
+
+        def _claimed_elsewhere(key, c):
+            return key in taken or bool(owners.get(key, set()) - {id(c)})
+
+        out = []
+        for c in characters:
+            keys = {c.name.strip().lower()} | {a.text.strip().lower() for a in c.aliases}
+            hits = [dc for dc in self._declared if keys & set(dc.recognition)]
+            if len(hits) != 1:
+                out.append(c)
+                continue
+            dc = hits[0]
+            heading = _ident_key(c.name)
+            last = (dc.last_name or "").strip()
+            new_key = _cross_key(f"{dc.main_name} {last}")
+            if (not last or not heading or heading != _ident_key(dc.main_name)
+                    or heading in players
+                    or any(_ident_key(w) in players for w in [last] + last.split())
+                    or any(r.search(last) for r in player_res)
+                    or _claimed_elsewhere(_cross_key(c.name), c)
+                    or _claimed_elsewhere(new_key, c)):
+                out.append(c)
+                continue
+            completed = _complete_declared_surname(c, last, base=dc.main_name)
+            owners.setdefault(new_key, set()).add(id(c))     # a later PC can't take it too
+            out.append(completed)
+        return out
 
     def resolve_cross_type(self, by_type: dict) -> dict:
         """De-duplicate a real entity captured under MULTIPLE types. `by_type` is keyed by

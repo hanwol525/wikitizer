@@ -59,6 +59,22 @@ class Engine(str, Enum):
     MODEL = "model"
 
 
+class ClaimCounts(BaseModel):
+    """Claim-level verdict counts behind one model judgment (GBF faithfulness: how many of the gold
+    entry's claims the WOF affirmed / omitted / contradicted, how many WOF-only ``extra`` claims the
+    judge noted, and how many WOF statements ``conflicting`` with the gold -- facts that cannot be
+    true of this entity). Taken from the vote whose claims the item's ``detail`` reports, so the two
+    always agree."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    affirmed: int = Field(ge=0)
+    omitted: int = Field(ge=0)
+    contradicted: int = Field(ge=0)
+    extra: int = Field(default=0, ge=0)
+    conflicting: int = Field(default=0, ge=0)
+
+
 class Evidence(BaseModel):
     """Why a status was assigned. Required on EVERY item, including passes (kept terse there:
     a count or "present"; specific on fails/partials: line numbers + the offending value)."""
@@ -73,6 +89,9 @@ class Evidence(BaseModel):
     # Optional, for mechanical comparisons: what was expected vs what was actually present.
     expected: Optional[str] = None
     found: Optional[str] = None
+    # Optional claim-level counts (GBF faithfulness only; absent elsewhere -- every eval dumps
+    # with ``exclude_none``, so FC/rubric JSON never carries the key).
+    claims: Optional[ClaimCounts] = None
 
 
 class Item(BaseModel):

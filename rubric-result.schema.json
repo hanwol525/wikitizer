@@ -5,8 +5,13 @@
   "description": "One rubric (presence/sourcing) grading result for a single Wiki Output File (WOF). This is the rubric instance of a shared eval envelope: the FC eval uses eval=\"fc\" with a flat summary, the GBF eval reuses the $defs below with a different status vocabulary. The rubric is all-model: every item has engine=\"model\". Emitted files are plain JSON with no comments. The Pydantic v2 models in evals/rubric/models.py + evals/common/models.py are the real contract; this schema mirrors them.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["eval", "schema_version", "wof", "graded_at", "graders", "summary", "items"],
+  "required": ["overview", "eval", "schema_version", "wof", "graded_at", "graders", "summary", "items"],
   "properties": {
+    "overview": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The opening one-or-two-sentence summary: what failed and what the failures have in common. Python groups the fail/partial/skipped items by check + reason and counts them; Python writes the first sentence, which carries every count; when the judge model is available it adds ONE sentence naming what the failures share, with no digits (a judge restating counts misquotes them). A reply that is malformed, over 400 characters, more than one sentence, or contains any digit is retried once, then replaced by the template (counts plus the largest problem groups), which is also used without the model. Advisory only: it never changes a status or score, and items[] stays the record. Emitted as the first key."
+    },
     "eval": {
       "const": "rubric",
       "description": "Which eval produced this file. Const \"rubric\" here so the rubric schema validates strictly; fc/gbf are sibling schemas that reuse the $defs below."
@@ -15,7 +20,7 @@
       "type": "string",
       "pattern": "^\\d+\\.\\d+$",
       "description": "Version of THIS envelope shape (not the rubric contents). Bump only when the envelope structure changes.",
-      "examples": ["1.0"]
+      "examples": ["1.2"]
     },
     "wof": {
       "type": "string",
@@ -37,7 +42,7 @@
     "items": {
       "type": "array",
       "minItems": 1,
-      "description": "One entry per criterion evaluated (per-entity). Keyed by stable id (rubric.sections.*, rubric.presence.<category>.*, rubric.pc-stated.*, rubric.pc-marked.*, rubric.sourcing.<category>.*).",
+      "description": "One entry per criterion evaluated (per-entity). Keyed by stable id (rubric.sections.*, rubric.presence.<category>.*, rubric.pc-stated.*, rubric.pc-marked.*, rubric.sourcing.<category>.*). Ordered problems-first by status (fail, partial, skipped, na, pass); within a status, in the eval's canonical order.",
       "items": { "$ref": "#/$defs/item" }
     }
   },

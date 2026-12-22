@@ -207,8 +207,14 @@ def summarize_outcome(outcome: EvalOutcome) -> str:
         body = (f"presence {getattr(s.presence, 'score_display', '?')} "
                 f"sourcing {getattr(s.sourcing, 'score_display', '?')}")
     elif outcome.name == "gbf":
-        body = (f"faithfulness {getattr(s.faithfulness, 'score_display', '?')} "
-                f"ordering {getattr(s.ordering, 'score_display', '?')}")
+        body = f"faithfulness {getattr(s.faithfulness, 'score_display', '?')} "
+        recall = getattr(getattr(s, "claims", None), "recall", None)
+        if isinstance(recall, (int, float)):
+            body += f"(claim recall {recall:.0%}) "
+        body += f"ordering {getattr(s.ordering, 'score_display', '?')}"
+        wof_only = getattr(getattr(s, "wof_only", None), "count", None)
+        if isinstance(wof_only, int):
+            body += f"  wiki-only entries {wof_only}"
     else:
         body = ""
     return f"{body}  complete={complete}".strip()

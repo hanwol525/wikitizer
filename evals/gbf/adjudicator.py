@@ -14,6 +14,25 @@ the whole file):
 Claim counts vary per vote, so ``judge_faithfulness`` cannot use the fixed-length ``_vote_records``;
 it uses a small local ``_vote_dicts`` loop and folds per vote. ``[EXTRA]`` notes are orthogonal to
 the status -- they surface WOF claims the gold is silent on but never move the score.
+
+``conflicts`` is a separate, narrow list: WOF statements that CANNOT be true of the entity at the
+same time as the gold (a different species / age / sex / kinship, or a different person or role --
+typically a fact that belongs to ANOTHER entry, as when a player's first-person facts land on the
+wrong PC's page). Such a statement used to be filed as an ``[EXTRA]`` note and the entry passed;
+now any conflict fails the vote, like a contradiction, even when the WOF also states the gold fact.
+It is a separate field, rather than a looser ``contradicted``, on purpose: widening the per-claim
+rule ("even if the WOF also says the gold fact") made the judge read compatible statements ("one
+of its biggest cities" vs "Wulfrath is the biggest") as contradictions, while a dedicated list with
+an explicit "could both be true? then not a conflict" test kept the calibrated per-claim verdicts
+as they were. Each conflict carries the judge's own self-check (``gold`` = the gold statement it
+clashes with, ``can_both_be_true``), and ``_conflicts`` drops one the judge itself calls compatible.
+On a hand-labelled set (16 should-fail / 30 should-pass judgments: real wiki entries + the bake-off
+fixtures, 5 votes each) this caught 16/16 with 2 false alarms, against 8/16 and 0 for the old
+prompt. Both false alarms were the same entry, where the flash judge (thinking off) reads "Kriggy's
+younger brother was named heir" as incompatible with "Kriggy is the older brother" despite the
+prompt's own example -- a judge-capability limit, not a wording one. Each judged item also
+carries the claim-level counts (``evidence.claims``) behind its detail; the fail-closed item (no
+usable vote) carries none.
 """
 
 import logging
@@ -21,8 +40,8 @@ from collections import Counter
 from typing import Dict, List, Optional
 
 from evals.common.adjudicator import BaseAdjudicator, _safe_parse
-from evals.common.models import Engine, Evidence, Item, Status
-from evals.gbf.pair import ResidualPairingError, gold_slug, majority_index
+from evals.common.models import ClaimCounts, Engine, Evidence, Item, Status
+from evals.gbf.pair import ResidualMapping, ResidualPairingError, gold_slug, majority_index
 
 logger = logging.getLogger("evals.gbf.adjudicator")
 
@@ -55,6 +74,22 @@ FAITHFULNESS_SYSTEM = (
     "   - 'omitted'     : the WOF does not state the claim, OR states only a weaker, partial, or more "
     "general version of it (quote the GOLD span in 'span').\n"
     "3. List any WOF claims the GOLD is silent on as 'extra' (these are notes only).\n"
+    "4. Separately, list in 'conflicts' any WOF statement that CANNOT be true of this entity at the "
+    "same time as the gold: it gives the entity a different species, age, sex, or family "
+    "relationship than the gold states, or makes it a different person or role (gold: a "
+    "princess's bodyguard -> WOF: 'she is the princess'). This applies EVEN IF the WOF elsewhere "
+    "also states the gold fact -- a WOF that says both 'she is 12' and 'she is a 90-year-old "
+    "dwarf' conflicts with the gold's '12-year-old halfling': a fact about some other entity has "
+    "been attached to this one. For each candidate, quote the gold statement it clashes with in "
+    "'gold', then ask whether both statements could be true at the same time, and record the "
+    "answer in 'can_both_be_true': 'one of the largest towns' and 'another town is the largest' "
+    "CAN both be true; 'her younger brother became heir' and 'she is his older sister' CAN both be "
+    "true; 'she is 12' and 'she is 90' CANNOT. Only candidates with can_both_be_true=false are "
+    "conflicts. A different name, alias, title, spelling, or cover identity for the same entity is "
+    "never a conflict. Most entries have no conflicts: then return an empty list. A WOF that "
+    "contradicts ITSELF -- stating the gold's fact AND its opposite, e.g. calling the same sibling "
+    "both older and younger -- also has a conflict: list the statement that disagrees with the "
+    "gold.\n"
     "The WOF is a shorter wiki and will usually say LESS than the gold: an abridgment, a dropped "
     "nuance, a more general phrasing, or a different name/alias for the same entity is 'omitted' or "
     "'affirmed', NEVER 'contradicted'. When both describe the SAME event or action, a participant, "
@@ -65,7 +100,9 @@ FAITHFULNESS_SYSTEM = (
     "contradicts). Reserve 'contradicted' for a genuine factual conflict; when unsure whether a "
     "difference is a contradiction or just brevity, do NOT mark 'contradicted'.\n"
     'Output ONLY JSON: {"claims":[{"claim":"<gold claim>","verdict":"affirmed|contradicted|omitted",'
-    '"span":"<quoted span>"}], "extra":["<wof-only claim>", ...]}. No prose.'
+    '"span":"<quoted span>"}], "extra":["<wof-only claim>", ...], '
+    '"conflicts":[{"claim":"<wof statement>","span":"<quoted WOF span>",'
+    '"gold":"<gold statement it clashes with>","can_both_be_true":<true|false>}]}. No prose.'
 )
 
 
@@ -81,6 +118,35 @@ def _norm_verdict(verdict) -> str:
     """Case/whitespace-fold a claim verdict so a harmless ``"Affirmed "`` compares equal to
     ``"affirmed"``. No synonym mapping -- anything still off-menu is treated as unusable."""
     return str(verdict).strip().lower()
+
+
+def _says_true(value) -> bool:
+    """A judge's yes for a self-check flag: JSON ``true`` or a ``"true"``/``"yes"`` string."""
+    return value is True or (isinstance(value, str) and value.strip().lower() in ("true", "yes"))
+
+
+def _conflicts(vote: dict) -> List[dict]:
+    """The usable ``conflicts`` of one vote as ``[{"claim", "span"}]``. Accepts records or bare
+    strings (a small judge sometimes returns the latter); anything without claim text is dropped,
+    and a missing or non-list field means no conflicts. A record whose own self-check says the two
+    statements CAN both be true (``can_both_be_true``) is not a conflict and is dropped -- the
+    judge sometimes lists a compatible statement while noting it is compatible."""
+    raw = vote.get("conflicts")
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for c in raw:
+        if isinstance(c, dict):
+            if _says_true(c.get("can_both_be_true")):
+                continue
+            claim, span = str(c.get("claim") or "").strip(), str(c.get("span") or "").strip()
+        elif isinstance(c, str):
+            claim, span = c.strip(), ""
+        else:
+            continue
+        if claim or span:
+            out.append({"claim": claim or span, "span": span})
+    return out
 
 
 def _body(entry) -> str:
@@ -126,6 +192,7 @@ class GbfAdjudicator(BaseAdjudicator):
                                             tail=tail, base=0, label="gbf residual pairing")
         mapping: Dict[int, Optional[int]] = {}
         failed: List[int] = []
+        batch_of = {i: number for number, b in enumerate(batches) for i in range(b.start, b.stop)}
         for b in batches:
             k = b.stop - b.start
             if b.votes is None:
@@ -142,8 +209,8 @@ class GbfAdjudicator(BaseAdjudicator):
             for local, wof_index in majority_index(mapping_votes, k, offset=b.start).items():
                 mapping[b.start + local] = wof_index
         if failed:
-            raise ResidualPairingError(mapping, failed)
-        return mapping
+            raise ResidualPairingError(mapping, failed, batch_of)
+        return ResidualMapping(mapping, batch_of)
 
     # --- faithfulness ------------------------------------------------------- #
 
@@ -163,9 +230,10 @@ class GbfAdjudicator(BaseAdjudicator):
         """Derive one vote's faithfulness label from its claim verdicts, or ``None`` (abstain) when
         the vote yields NO usable claim verdicts -- a missing/non-list ``claims``, an empty list, or
         a list with no dict records. Verdicts are normalized first (``_norm_verdict``). Any
-        contradiction -> FAIL (decisive, checked BEFORE validity so a real contradiction beside a
-        junk verdict still counts); any verdict still off-menu (junk, missing, ...) -> abstain; all
-        affirmed -> PASS; else (some omitted, none contradicted) -> PARTIAL. An abstain is filtered
+        contradiction, or any usable ``conflicts`` entry, -> FAIL (decisive, checked BEFORE validity
+        so a real contradiction beside a junk verdict still counts); any verdict still off-menu
+        (junk, missing, ...) -> abstain; all affirmed -> PASS; else (some omitted, none contradicted)
+        -> PARTIAL. An abstain is filtered
         before the fold, so a judge that systematically extracts nothing usable fails CLOSED
         (all-abstain -> the no-verdicts path) rather than being recorded as a quiet PARTIAL on a
         ``complete`` run."""
@@ -175,7 +243,7 @@ class GbfAdjudicator(BaseAdjudicator):
         verdicts = [_norm_verdict(c.get("verdict")) for c in claims if isinstance(c, dict)]
         if not verdicts:
             return None
-        if any(v == "contradicted" for v in verdicts):
+        if any(v == "contradicted" for v in verdicts) or _conflicts(vote):
             return Status.FAIL
         if any(v not in _VERDICTS for v in verdicts):
             return None
@@ -186,8 +254,8 @@ class GbfAdjudicator(BaseAdjudicator):
     def judge_faithfulness(self, gold_entry, wof_entry) -> Item:
         """One gold/WOF pair, voted. Folds per-vote labels into a majority Item status
         (tie/all-malformed -> FAIL + ``[REVIEW]``, strict). Evidence names the contradicted/omitted
-        gold claims (with spans) and appends any WOF-only ``extra`` as ``[EXTRA]`` notes (which never
-        change the status)."""
+        gold claims (with spans), then any ``conflicting:`` WOF statements, and appends any WOF-only
+        ``extra`` as ``[EXTRA]`` notes (which never change the status)."""
         slug = gold_slug(gold_entry)
         cid = f"gbf.faithfulness.{slug}"
         desc = f"{gold_entry.name!r} faithful in meaning to the gold"
@@ -223,6 +291,7 @@ class GbfAdjudicator(BaseAdjudicator):
                       or next((v for v, lab in labelled if lab == Status.PARTIAL), None)
                       or labelled[0][0])
         claims = [c for c in (chosen.get("claims") or []) if isinstance(c, dict)]
+        verdict_counts = Counter(_norm_verdict(c.get("verdict")) for c in claims)
         bad = []
         for c in claims:
             verd = _norm_verdict(c.get("verdict"))
@@ -233,7 +302,18 @@ class GbfAdjudicator(BaseAdjudicator):
                 if span:
                     piece += f" [span: {_clip(span, _SPAN_CLIP)}]"
                 bad.append(piece)
-        extras = [str(x).strip() for x in (chosen.get("extra") or []) if str(x).strip()]
+        conflicts = _conflicts(chosen)
+        for c in conflicts:
+            piece = f"conflicting: {c['claim']}"
+            if c["span"]:
+                piece += f" [span: {_clip(c['span'], _SPAN_CLIP)}]"
+            bad.append(piece)
+        raw_extra = chosen.get("extra")
+        extras = [str(x).strip() for x in (raw_extra if isinstance(raw_extra, list) else [])
+                  if str(x).strip()]
+        counts = ClaimCounts(affirmed=verdict_counts["affirmed"], omitted=verdict_counts["omitted"],
+                             contradicted=verdict_counts["contradicted"], extra=len(extras),
+                             conflicting=len(conflicts))
 
         if majority == Status.PASS:
             detail = f"all {len(claims)} gold claim(s) affirmed in the WOF"
@@ -245,4 +325,4 @@ class GbfAdjudicator(BaseAdjudicator):
             detail += " | " + " ".join(f"[EXTRA] {e}" for e in extras)
         if no_majority:
             detail += " ([REVIEW] no strict majority across votes)"
-        return self._item(cid, desc, majority, Evidence(lines=lines, detail=detail))
+        return self._item(cid, desc, majority, Evidence(lines=lines, detail=detail, claims=counts))

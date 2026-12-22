@@ -92,3 +92,20 @@ def test_main_passes_flags_through_to_run_all(monkeypatch):
     main(["w.md", "--no-model", "--only", "fc", "--out-dir", "/tmp/o", "--max-workers", "4"])
     assert spy["wof_path"] == "w.md" and spy["use_model"] is False
     assert spy["selected"] == ("fc",) and spy["out_dir"] == "/tmp/o" and spy["gbf_max_workers"] == 4
+
+
+def test_main_prints_each_overview_under_its_row(monkeypatch, capsys):
+    from types import SimpleNamespace
+    summary = SimpleNamespace(score_display="1/2", complete=True)
+    long = "1 fail; 1 of 2 applicable criteria pass. " + "The one failure is a missing marker. " * 4
+    outcomes = {
+        "fc": EvalOutcome("fc", result=SimpleNamespace(summary=summary, overview=long.strip())),
+        "rubric": EvalOutcome("rubric", error="FileNotFoundError: output/rubric.yaml"),
+    }
+    _patch_run_all(monkeypatch, outcomes)
+    main(["output/wiki.md", "--only", "fc,rubric"])
+    lines = capsys.readouterr().out.splitlines()
+    row = next(i for i, line in enumerate(lines) if line.startswith("  fc "))
+    assert lines[row + 1].startswith(" " * 10 + "1 fail; 1 of 2 applicable criteria pass.")
+    assert all(len(line) <= 100 for line in lines[row + 1:row + 3])        # wrapped
+    assert lines[-1].startswith("  rubric  ERROR:")                          # an errored eval: no overview

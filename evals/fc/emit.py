@@ -5,6 +5,10 @@ when the model actually ran (≥1 model item is not ``skipped``) -- so a fully-s
 honest about what executed, while the schema's ``minItems: 1`` stays satisfied by the
 mechanical entry alone.
 
+The result opens with its ``overview`` and lists ``items`` problems-first (fail, partial,
+skipped, na, pass; checklist order within a status) -- see ``evals.common.overview``.
+``OVERVIEW_SPEC`` is how FC items read there: each id is a whole check, so there is no entity.
+
 Serialization uses ``by_alias=True`` so ``Summary.n_pass`` emits the schema key ``"pass"``.
 """
 
@@ -14,19 +18,37 @@ from pathlib import Path
 from typing import List, Optional
 
 from evals.common.models import MechanicalGrader, ModelGrader, Status
+from evals.common.overview import OverviewSpec, default_detail, order_by_status, write_overview
 from evals.common.scoring import build_summary
 from evals.fc import FC_LINT_TOOL, FC_LINT_VERSION
 from evals.fc.models import FCItem, FCResult
 
+OVERVIEW_SPEC = OverviewSpec(
+    eval_name="fc",
+    context=("FC grades one generated wiki markdown file against formatting conventions. Each check "
+             "id is one convention, judged mechanically or by a model, and each detail starts with "
+             "the convention as a rule the wiki should follow. A failing check's count and 'found' "
+             "values are the places that BREAK that rule: for 'approximate figures marked (~ or a "
+             "hedge word)', the flagged figures are approximate ones missing the mark."),
+    check=lambda it: it.id.removeprefix("fc."),
+    member=lambda it: None,
+    # The criterion text leads each detail: "1 of 175 candidate(s) flagged" alone doesn't say
+    # whether the check flags a [TBD] marker or its absence, and the judge guessed wrong.
+    detail=lambda it: (f"{it.description}: " if it.description else "") + default_detail(it),
+)
+
 
 def build_result(wof: str, items: List[FCItem], now: datetime,
-                 model_cfg: Optional[dict] = None) -> FCResult:
+                 model_cfg: Optional[dict] = None, overview: Optional[str] = None) -> FCResult:
+    """Assemble the result. ``overview`` is the runner's (possibly model-written) summary; when
+    it is not given, the template summary is used, so a result always opens with one."""
     graders = [MechanicalGrader(tool=FC_LINT_TOOL, version=FC_LINT_VERSION)]
     model_ran = any(it.engine.value == "model" and it.status != Status.SKIPPED for it in items)
     if model_ran and model_cfg is not None:
         graders.append(ModelGrader(**model_cfg))
     summary = build_summary(items)
-    return FCResult(wof=wof, graded_at=now, graders=graders, summary=summary, items=items)
+    return FCResult(overview=overview or write_overview(items, OVERVIEW_SPEC), wof=wof,
+                    graded_at=now, graders=graders, summary=summary, items=order_by_status(items))
 
 
 def result_to_json(result: FCResult) -> str:

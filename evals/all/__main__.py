@@ -4,7 +4,8 @@
                         [--rubric PATH] [--gold PATH] [--ranks PATH]
                         [--max-workers N] [--only fc,rubric,gbf]
 
-Each eval writes its own ``<out-dir>/<eval>-<wof>.json`` and a combined summary table prints to stdout.
+Each eval writes its own ``<out-dir>/<eval>-<wof>.json`` and a combined summary table prints to stdout,
+each eval's score line followed by its result's opening ``overview``.
 Exit 0 when every selected eval produced a result, else 1 (a per-eval hard failure -- e.g. a missing
 ``output/rubric.yaml`` -- degrades that eval only; the others still run). ``parse_args`` / ``main`` take
 ``argv`` explicitly so the offline tests drive them without touching ``sys.argv``.
@@ -13,8 +14,10 @@ Exit 0 when every selected eval produced a result, else 1 (a per-eval hard failu
 import argparse
 import logging
 import sys
+import textwrap
 
 from evals.all import DEFAULT_OUT_DIR, EVAL_NAMES
+from evals.common.cli import utf8_stdout
 from evals.all.runner import run_all, summarize_outcome
 from evals.gbf import DEFAULT_GOLD_PATH, DEFAULT_RANKS_PATH
 from evals.rubric import DEFAULT_RUBRIC_PATH
@@ -71,6 +74,7 @@ def parse_args(argv=None) -> argparse.Namespace:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    utf8_stdout()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     # Pull .env so the eval clients find LLM_OPENAI_BASE_URL / LLM_OPENAI_API_KEY (same as the siblings).
@@ -98,6 +102,10 @@ def main(argv=None) -> int:
             continue
         tail = f"  -> {o.out_path}" if o.out_path else ""
         print(f"  {name:<7} {summarize_outcome(o)}{tail}")
+        overview = getattr(o.result, "overview", None)     # absent on an errored outcome
+        if overview:
+            print(textwrap.fill(overview, width=100, initial_indent=" " * 10,
+                                subsequent_indent=" " * 10))
 
     failed = [n for n in args.selected if outcomes.get(n) is None or outcomes[n].error is not None]
     if failed:

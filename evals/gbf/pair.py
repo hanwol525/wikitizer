@@ -72,14 +72,27 @@ def real_entries(parsed: ParsedWOF) -> List[Entry]:
     return out
 
 
+class ResidualMapping(dict):
+    """``GbfAdjudicator.pair_residual``'s result: ``{local gold index: local wof index or None}``,
+    plus ``batch_of`` -- ``{local gold index: the number of the batch it was judged in}``. The
+    batches are not always ``batch_size`` wide (a failed batch is halved and re-asked), so
+    ``pair()`` reads which entries shared a reply from here rather than from ``batch_size``."""
+
+    def __init__(self, mapping=(), batch_of: Optional[Dict[int, int]] = None):
+        super().__init__(mapping)
+        self.batch_of: Dict[int, int] = dict(batch_of or {})
+
+
 class ResidualPairingError(RuntimeError):
     """Raised by ``GbfAdjudicator.pair_residual`` when at least one residual batch returned no
     parseable verdicts. It carries what DID parse, so ``pair()`` keeps those pairs and only the
     failed batch's gold entries go unjudged: ``mapping`` is ``{local gold index: local wof index or
-    None}`` for the batches that parsed, ``failed`` the local gold indices whose batch did not."""
+    None}`` for the batches that parsed, ``failed`` the local gold indices whose batch did not, and
+    ``batch_of`` the batch each local gold index was judged in (see ``ResidualMapping``)."""
 
-    def __init__(self, mapping: Dict[int, Optional[int]], failed):
-        self.mapping = dict(mapping)
+    def __init__(self, mapping: Dict[int, Optional[int]], failed,
+                 batch_of: Optional[Dict[int, int]] = None):
+        self.mapping = ResidualMapping(mapping, batch_of)
         self.failed = tuple(failed)
         super().__init__(f"residual pairing: no parseable verdicts for {len(self.failed)} gold "
                          f"entr(y/ies)")
@@ -184,12 +197,17 @@ def pair(parsed_wof: ParsedWOF, gold: ParsedWOF, adj) -> PairMap:
             logger.warning("[REVIEW] gbf residual pairing errored (%s); leaving %d gold entr(y/ies) "
                            "unpaired", exc, len(residual_gold_idx))
             failed_indices = residual_indices
-        # The residual gold rows are batched consecutively by the adjudicator's batch_size (see
-        # BaseAdjudicator._vote_record_batches), so local index // batch_size is the batch a row was
-        # judged in. Without a usable batch_size, everything was one batch.
+        # Which batch each residual gold row was judged in: read off the adjudicator's result when
+        # it says (a rescued batch is split into smaller ones, so batch_size alone can be wrong);
+        # otherwise the rows were batched consecutively by batch_size, so local // batch_size.
+        # Without a usable batch_size either, everything was one batch.
+        batch_of = getattr(mapping, "batch_of", None) or {}
         batch_size = getattr(adj, "batch_size", None)
         if type(batch_size) is not int or batch_size < 1:
-            batch_size = len(residual_gold_idx)
+            batch_size = max(1, len(residual_gold_idx))
+
+        def _batch(local: int) -> int:
+            return batch_of.get(local, local // batch_size)
         claimed_by: Dict[int, int] = {}              # wof index -> local gold index that won it
         for local_g, local_w in sorted(mapping.items()):
             if local_w is None:
@@ -200,7 +218,7 @@ def pair(parsed_wof: ParsedWOF, gold: ParsedWOF, adj) -> PairMap:
             wj = residual_wof_idx[local_w]
             if matched[gi] is not None or wj in used_wof:
                 owner = claimed_by.get(wj)
-                if owner is not None and owner // batch_size != local_g // batch_size:
+                if owner is not None and _batch(owner) != _batch(local_g):
                     # Judged in different batches, so neither reply could see the other's claim:
                     # first match wins, and the loser is recorded as contested (skipped, not na).
                     contested.append(gi)

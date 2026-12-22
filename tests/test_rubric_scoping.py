@@ -8,6 +8,7 @@ import json
 from datetime import datetime, timezone
 
 from evals.common.models import Status
+from evals.common.overview import OVERVIEW_SYSTEM
 from evals.rubric.loader import Rubric
 from evals.rubric.runner import grade
 
@@ -28,9 +29,11 @@ class ScriptedClient:
     def __init__(self, replies):
         self.replies = list(replies)
         self.calls = 0
+        self.systems = []                 # each call's system prompt, to tell checks from the overview
 
     def complete(self, system, user):
         self.calls += 1
+        self.systems.append(system)
         return self.replies.pop(0) if self.replies else "{}"
 
 
@@ -144,8 +147,9 @@ def test_sourcing_gates_absent_na_and_cites_nothing_fail():
     ghost_src = items["rubric.sourcing.locations.ghost"]
     assert ghost_src.status == Status.NA
     assert items["rubric.presence.locations.ghost"].status == Status.FAIL
-    # only the two model calls happened (sections + presence); support was gated out.
-    assert client.calls == 2
+    # only the two check calls happened (sections + presence); support was gated out. (The
+    # overview's own calls come after the checks and are not counted here.)
+    assert sum(1 for sp in client.systems if sp != OVERVIEW_SYSTEM) == 2
 
 
 def test_category_with_no_matching_section_fails_loud_not_silent(caplog):
@@ -161,3 +165,35 @@ def test_category_with_no_matching_section_fails_loud_not_silent(caplog):
     assert pres.status == Status.FAIL and "section absent" in pres.evidence.detail
     assert any("[REVIEW]" in r.getMessage() and "no matching" in r.getMessage()
                for r in caplog.records)                            # loud, not silent
+
+
+# --- the overview ----------------------------------------------------------- #
+
+class OverviewScripted(ScriptedClient):
+    """Scripted check replies; the overview call gets ``sentence``."""
+
+    def __init__(self, replies, sentence):
+        super().__init__(replies)
+        self.sentence = sentence
+
+    def complete(self, system, user):
+        if system == OVERVIEW_SYSTEM:
+            self.systems.append(system)
+            return json.dumps({"overview": self.sentence})
+        return super().complete(system, user)
+
+
+def test_the_judge_writes_the_overview_and_failures_lead_the_items():
+    rubric = Rubric.model_validate({"sections": ["Locations"], "locations": ["Real", "Ghost"]})
+    wof = ("# W\n\nsub\n\n---\n\n## Locations\n\n"
+           "### <a id=\"real\"></a>Real\n\nA place with no citation.\n")
+    client = OverviewScripted([
+        R({"present": True, "match": 1}),
+        R({"present": True, "match": 1}, {"present": False, "match": None}),
+    ], sentence="Ghost is missing and Real cites nothing.")
+    result = grade(wof, "w.md", rubric, votes=1, use_model=True, model_client=client, now=_NOW)
+    assert result.overview == ("2 fail; 2 of 4 applicable criteria pass. "
+                               "Ghost is missing and Real cites nothing.")
+    assert [it.status for it in result.items[:2]] == [Status.FAIL, Status.FAIL]
+    assert result.items[-1].status == Status.PASS
+    assert client.systems.count(OVERVIEW_SYSTEM) == 1

@@ -47,10 +47,11 @@ def test_identical_name_dual_routes_to_location():
 
 def test_article_differing_dual_still_routes_to_location():
     # The user's Citadel case: "Citadel" (the place) + "The Citadel" (the governing
-    # order). Their anchors differ by a "the-" prefix, but they share ONE article-
+    # order). The names differ only by a leading "the", which is a clash, so the later one
+    # takes a -2 suffix (as the FC disambiguation check expects). They share ONE article-
     # stripped surface, so the dual is recognized on KINDS alone and routed.
     cmap = build_crosslink_map([loc("Citadel"), org("The Citadel")])
-    assert cmap.entity_anchors == ["citadel", "the-citadel"]
+    assert cmap.entity_anchors == ["citadel", "the-citadel-2"]
     assert ("Citadel", "citadel") in cmap.sources
     # Both a bare and an article-led mention link to the Location page.
     assert add_crosslinks("The Citadel holds.", cmap, None) == "The [Citadel](#citadel) holds."

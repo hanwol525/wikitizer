@@ -1,5 +1,6 @@
 """Orchestration: parse a WOF, run the 24 mechanical checks + the 3 model checks (or 3
-``skipped`` items when the model is off/unavailable), score, and build the ``FCResult``.
+``skipped`` items when the model is off/unavailable), write the opening overview (with the judge
+when it ran), score, and build the ``FCResult``.
 
 This is the seam the CLI (``__main__``) and the tests both drive. ``now`` and ``model_client``
 are injected so a test can pin a deterministic timestamp and feed a fake model.
@@ -12,9 +13,10 @@ from typing import Optional
 
 from evals.common import DEFAULT_PROVIDER, DEFAULT_TEMPERATURE
 from evals.common.models import Engine, Evidence, Status
+from evals.common.overview import write_overview
 from evals.common.parse import parse_wof
 from evals.fc.adjudicator import Adjudicator, GROUPING_ID, TBD_ID, TILDE_ID
-from evals.fc.emit import build_result
+from evals.fc.emit import OVERVIEW_SPEC, build_result
 from evals.fc.fc_lint import (
     CRITERION_TEXT,
     MECHANICAL_IDS,
@@ -71,6 +73,7 @@ def grade(wof_text: str, wof_name: str, votes: int = 3, use_model: bool = True,
     items = run_lint(parsed)
 
     model_cfg = None
+    overview_client = None
     if use_model and model_client is not None:
         adj = Adjudicator(model_client, votes=votes)   # construction is network-free
         items.append(_safe_model_check(
@@ -80,11 +83,14 @@ def grade(wof_text: str, wof_name: str, votes: int = 3, use_model: bool = True,
         items.append(_safe_model_check(
             TBD_ID, lambda: adj.judge_tbd(tbd_candidates(parsed))))
         model_cfg = _model_cfg(model_client, votes)
+        overview_client = model_client
     else:
         items.extend(_skipped_model_items())
 
+    # Checklist order here; build_result then sorts problems-first, keeping this order within a status.
     items.sort(key=lambda it: _ID_ORDER.get(it.id, 999))
-    return build_result(wof_name, items, now, model_cfg)
+    overview = write_overview(items, OVERVIEW_SPEC, overview_client)
+    return build_result(wof_name, items, now, model_cfg, overview=overview)
 
 
 def grade_file(path, votes: int = 3, use_model: bool = True, model_client=None,

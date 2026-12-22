@@ -15,7 +15,8 @@ python -m evals.all output/wiki.md --no-model
 ```
 
 Each eval writes its own `<out-dir>/<eval>-<wof>.json` (e.g. `output/fc-wiki.json`,
-`rubric-wiki.json`, `gbf-wiki.json`) and a combined summary table prints to stdout. It is **pure
+`rubric-wiki.json`, `gbf-wiki.json`) and a combined summary table prints to stdout, each eval's
+score line followed by its result's opening `overview` (see `evals/common/overview.py`). It is **pure
 composition** — it does **not** change the three evals and it does **not** combine their scores (the
 final-grade synthesizer is a separate future layer).
 

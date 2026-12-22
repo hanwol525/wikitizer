@@ -28,6 +28,7 @@ def _summary(**over):
 
 def _result(**over):
     base = dict(
+        overview="1 fail; 2 of 3 applicable criteria pass.",
         wof="w.md",
         graded_at=datetime(2026, 9, 23, 14, 32, 10, tzinfo=timezone.utc),
         graders=[MechanicalGrader(tool="fc_lint.py", version="0.1.0")],
@@ -58,7 +59,7 @@ def test_summary_json_key_is_pass_not_n_pass():
 
 def test_eval_and_engine_consts():
     r = _result()
-    assert r.eval == "fc" and r.schema_version == "1.0"
+    assert r.eval == "fc" and r.schema_version == "1.2"
     assert r.graders[0].engine == "mechanical"
 
 
@@ -77,3 +78,12 @@ def test_graded_at_serializes_iso():
 def test_score_may_be_null():
     s = _summary(n_pass=0, partial=0, fail=0, applicable=0, score=None, score_display="0/0")
     assert s.model_dump(mode="json", by_alias=True)["score"] is None
+
+
+def test_overview_is_required_non_empty_and_dumps_first():
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        _result(overview="")
+    assert next(iter(_result().model_dump(mode="json", by_alias=True))) == "overview"

@@ -137,6 +137,10 @@ class _StubReconciler:
         # Pass-through (the real one runs an LLM arbiter); enough to test the wiring.
         return by_type
 
+    def complete_declared_surnames(self, characters, other_names=()):
+        # Pass-through (the real one is a deterministic declared-party pass).
+        return list(characters)
+
     def order_history(self, events, current_year=None):
         self.order_called = True
         self.order_current_year = current_year   # captured so a test can assert threading
@@ -688,3 +692,242 @@ def test_prose_runs_on_both_full_and_restricted(patched_parse_multi):
              exclude_sources=["secret.txt"])
     assert prose.entity_calls == 10
     assert prose.event_calls == 2
+
+
+# --- declared party: surname pass order + PC markup gate (tuning phase B) ----------------- #
+
+class _OrderRecordingReconciler(_StubReconciler):
+    """Records the order of the post-reconcile passes and runs the REAL surname completion."""
+
+    def __init__(self, party, **kw):
+        super().__init__(**kw)
+        from agents.reconciler import Reconciler
+        self._real = Reconciler(client=object(), player_map=party)
+        self.calls = []
+
+    def resolve_cross_type(self, by_type):
+        self.calls.append("cross_type")
+        return by_type
+
+    def complete_declared_surnames(self, characters, other_names=()):
+        self.calls.append("surnames")
+        self.other_names = list(other_names)
+        return self._real.complete_declared_surnames(characters, other_names=other_names)
+
+
+_PARTY = [{"player": "Colin", "main_name": "Aerin", "last_name": "Wakestrider"}]
+
+
+def _aerin_extractors():
+    aerin = Character(name="Aerin", is_pc=True, player_name="Colin", name_sources=["group.txt"],
+                      details=[det("A lake elf who brokers passage with spirits.")])
+    return _extractors(characters=_StubExtractor([aerin]))
+
+
+def test_surnames_complete_after_cross_type_even_for_a_single_character(patched_parse):
+    rec = _OrderRecordingReconciler(_PARTY)
+    orch = _StubbedOrchestrator(_StubNoise(), _aerin_extractors(), rec)
+    out = orch.run(["dummy.txt"], _config(player_map=_PARTY))
+    assert rec.calls == ["cross_type", "surnames"]
+    assert '### <a id="aerin-wakestrider"></a>Aerin Wakestrider*' in out.full
+    assert "Aerin Wakestrider is Colin's player character." in out.full
+    assert [c.name for c in out.characters] == ["Aerin Wakestrider"]
+
+
+def test_no_pc_markup_without_a_declared_party(patched_parse):
+    orch = _StubbedOrchestrator(_StubNoise(), _aerin_extractors(), _StubReconciler())
+    out = orch.run(["dummy.txt"], _config())             # no player_map: --no-player-map
+    assert '### <a id="aerin"></a>Aerin\n' in out.full
+    assert "player character" not in out.full and "Colin" not in out.full
+
+
+def test_the_restricted_copy_marks_declared_pcs_too(patched_parse_multi):
+    rec = _OrderRecordingReconciler(_PARTY)
+    aerin = Character(name="Aerin", is_pc=True, player_name="Colin", name_sources=["pub.txt"],
+                      details=[det("A lake elf.", "pub.txt")], supporting_quotes=[])
+    exts = _extractors(characters=_StubExtractor([aerin]))
+    orch = _StubbedOrchestrator(_StubNoise(), exts, rec)
+    out = orch.run(["pub.txt", "dm.txt"], _config(player_map=_PARTY), exclude_sources=["dm.txt"])
+    assert "Aerin Wakestrider*" in out.restricted
+    assert "Aerin Wakestrider is Colin's player character." in out.restricted
+
+
+def test_the_restricted_copy_marks_no_one_without_a_declared_party(patched_parse_multi):
+    # The no-party path keeps the model's player guess on the entity; neither doc may state it.
+    vex = Character(name="Vex", is_pc=True, player_name="Ryan", name_sources=["pub.txt"],
+                    details=[det("A rogue.", "pub.txt")])
+    orch = _StubbedOrchestrator(_StubNoise(), _extractors(characters=_StubExtractor([vex])),
+                                _StubReconciler())
+    out = orch.run(["pub.txt", "dm.txt"], _config(), exclude_sources=["dm.txt"])
+    for doc in (out.full, out.restricted):
+        assert "Vex*" not in doc and "player character" not in doc and "Ryan" not in doc
+
+
+def test_a_pc_known_publicly_only_by_a_disguise_is_not_marked_in_the_restricted_copy(
+        patched_parse_multi):
+    # dm.txt ties "the Hooded Stranger" to the declared Kriggy; publicly he is only the stranger.
+    # The carve strips the secret alias, so the restricted copy must not call him Sam's PC.
+    party = [{"player": "Sam", "main_name": "Kriggy"}]
+    from models.lore import Alias
+    stranger = Character(name="Hooded Stranger", is_pc=True, player_name="Sam",
+                         name_sources=["pub.txt"],
+                         aliases=[Alias(text="Kriggy", source_files=["dm.txt"])],
+                         details=[det("He joined the caravan at dawn.", "pub.txt"),
+                                  det("He is really Kriggy in disguise.", "dm.txt")])
+    rec = _OrderRecordingReconciler(party)
+    orch = _StubbedOrchestrator(_StubNoise(), _extractors(characters=_StubExtractor([stranger])), rec)
+    out = orch.run(["pub.txt", "dm.txt"], _config(player_map=party), exclude_sources=["dm.txt"])
+    assert "Hooded Stranger*" in out.full                       # the full doc knows who he is
+    assert "Hooded Stranger is Sam's player character." in out.full
+    assert "Hooded Stranger*" not in out.restricted
+    assert "player character" not in out.restricted and "Sam" not in out.restricted
+
+
+def test_every_other_entity_name_reaches_the_surname_pass(patched_parse):
+    rec = _OrderRecordingReconciler(_PARTY)
+    from models.lore import Alias
+    exts = _aerin_extractors()
+    exts["organizations"] = _StubExtractor([Organization(
+        name="The Rivermen", aliases=[Alias(text="River Guild", source_files=["group.txt"])])])
+    orch = _StubbedOrchestrator(_StubNoise(), exts, rec)
+    orch.run(["dummy.txt"], _config(player_map=_PARTY))
+    assert {"Riverton", "The Rivermen", "River Guild", "The Amulet", "The Krieg",
+            "The Founding"} <= set(rec.other_names)                      # names AND aliases
+    assert "Aerin" not in rec.other_names                       # characters are not "other"
+
+
+def test_the_restricted_copy_does_not_rewrite_a_player_into_a_disguise(patched_parse_multi):
+    # Full doc: "Sam's character" is de-conflated into Sam's PC, "the Hooded Stranger" -- known
+    # only because dm.txt ties the stranger to the declared Kriggy. The restricted copy must not
+    # inherit that rewrite, nor make it itself.
+    party = [{"player": "Sam", "main_name": "Kriggy"}]
+    from models.lore import Alias
+    stranger = Character(name="Hooded Stranger", is_pc=True, player_name="Sam",
+                         name_sources=["pub.txt"],
+                         aliases=[Alias(text="Kriggy", source_files=["dm.txt"])],
+                         details=[det("He wears a hood.", "pub.txt"),
+                                  det("He is really Kriggy in disguise.", "dm.txt")])
+    camp = Location(name="Riverton", name_sources=["pub.txt"],
+                    details=[det("Sam's character joined the caravan here.", "pub.txt")])
+    exts = _extractors(characters=_StubExtractor([stranger]), locations=_StubExtractor([camp]))
+    orch = _StubbedOrchestrator(_StubNoise(), exts, _OrderRecordingReconciler(party))
+    out = orch.run(["pub.txt", "dm.txt"], _config(player_map=party), exclude_sources=["dm.txt"])
+    # Full doc: the tie is known, so the player is rewritten into his PC (and cross-linked).
+    assert "[Hooded Stranger](#hooded-stranger) joined the caravan here." in out.full
+    # Restricted copy: the public fact survives in its own words, tie not stated.
+    assert "Sam's character joined the caravan here." in out.restricted
+    assert "Hooded Stranger joined the caravan" not in out.restricted
+    assert "Hooded Stranger](#hooded-stranger) joined" not in out.restricted
+
+
+def test_pc_markup_uses_the_parsed_party_not_the_configs_truthiness(patched_parse):
+    # {"Sam": []} is truthy but declares nobody: a model-guessed PC must not be marked.
+    vex = Character(name="Vex", is_pc=True, player_name="Sam", details=[det("A rogue.")])
+    orch = _StubbedOrchestrator(_StubNoise(), _extractors(characters=_StubExtractor([vex])),
+                                _StubReconciler())
+    out = orch.run(["dummy.txt"], _config(player_map={"Sam": []}))
+    assert "Vex*" not in out.full and "player character" not in out.full
+
+
+def test_the_parsed_party_gate_covers_the_restricted_copy_too(patched_parse_multi):
+    vex = Character(name="Vex", is_pc=True, player_name="Sam", name_sources=["pub.txt"],
+                    details=[det("A rogue.", "pub.txt")])
+    orch = _StubbedOrchestrator(_StubNoise(), _extractors(characters=_StubExtractor([vex])),
+                                _StubReconciler())
+    out = orch.run(["pub.txt", "dm.txt"], _config(player_map={"Sam": []}), exclude_sources=["dm.txt"])
+    assert "Vex*" not in out.restricted and "player character" not in out.restricted
+
+
+def test_unmark_undeclared_keeps_only_characters_with_a_declared_surface():
+    from orchestrator import _unmark_undeclared
+    party = [{"player": "Conrad", "main_name": "Skjöldr"}, {"player": "Sam", "main_name": "太郎"}]
+    folded = Character(name="Skjoldr", is_pc=True, player_name="Conrad")       # accent fold
+    exact = Character(name="太郎", is_pc=True, player_name="Sam")              # non-Latin exact
+    stranger = Character(name="Hooded Stranger", is_pc=True, player_name="Sam",
+                         pronouns=["he", "him"])
+    npc = Character(name="Jim")
+    out = _unmark_undeclared([folded, exact, stranger, npc], party)
+    assert [c.player_name for c in out] == ["Conrad", "Sam", None, None]
+    assert out[2].pronouns == []                       # the tie's declared pronouns go too
+    assert all(c.is_pc == o.is_pc for c, o in zip(out, [folded, exact, stranger, npc]))
+    # No declared party: a player link is only a model's guess, so every one is cleared.
+    cleared = _unmark_undeclared([stranger], [])
+    assert cleared[0].player_name is None and cleared[0].is_pc is True
+
+
+def test_a_failed_surname_pass_logs_review_and_keeps_headings(patched_parse, caplog):
+    class Boom(_StubReconciler):
+        def complete_declared_surnames(self, characters, other_names=()):
+            raise RuntimeError("boom: surnames")
+
+    caplog.set_level(logging.ERROR)
+    orch = _StubbedOrchestrator(_StubNoise(), _aerin_extractors(), Boom())
+    out = orch.run(["dummy.txt"], _config(player_map=_PARTY))
+    assert '### <a id="aerin"></a>Aerin*' in out.full                    # heading kept as-is
+    assert any("[REVIEW]" in r.getMessage() and "surname" in r.getMessage() for r in caplog.records)
+
+
+def test_without_a_party_the_restricted_copy_states_no_guessed_tie(patched_parse_multi):
+    # No party: the model guessed Sam plays the stranger (from dm.txt). The restricted copy must
+    # not de-conflate "Sam's character" into the stranger.
+    stranger = Character(name="Hooded Stranger", is_pc=True, player_name="Sam",
+                         name_sources=["pub.txt"], details=[det("He wears a hood.", "pub.txt")])
+    camp = Location(name="Riverton", name_sources=["pub.txt"],
+                    details=[det("Sam's character joined the caravan here.", "pub.txt")])
+    exts = _extractors(characters=_StubExtractor([stranger]), locations=_StubExtractor([camp]))
+    orch = _StubbedOrchestrator(_StubNoise(), exts, _StubReconciler())
+    out = orch.run(["pub.txt", "dm.txt"], _config(), exclude_sources=["dm.txt"])
+    assert "Sam's character joined the caravan here." in out.restricted
+    assert "Hooded Stranger joined" not in out.restricted
+    assert "Hooded Stranger](#hooded-stranger) joined" not in out.restricted
+
+
+class _RenamingProse(_StubProse):
+    """A prose stage that rewrites every character's name (as de-conflation may)."""
+
+    def polish_entities(self, entities):
+        out = []
+        for e in entities:
+            if isinstance(e, Character):
+                e = e.model_copy(update={
+                    "name": e.name + " the Bold",
+                    "aliases": [a.model_copy(update={"text": a.text + " the Bold"}) for a in e.aliases]})
+            out.append(e)
+        return out
+
+
+def test_the_pc_markup_decision_is_made_before_the_prose_pass(patched_parse):
+    orch = _StubbedOrchestrator(_StubNoise(), _aerin_extractors(), _OrderRecordingReconciler(_PARTY),
+                                prose=_RenamingProse())
+    out = orch.run(["dummy.txt"], _config(player_map=_PARTY))
+    assert "Aerin Wakestrider the Bold*" in out.full                     # still marked
+
+
+def test_the_restricted_copy_also_decides_pc_markup_before_its_prose_pass(patched_parse_multi):
+    aerin = Character(name="Aerin", is_pc=True, player_name="Colin", name_sources=["pub.txt"],
+                      details=[det("A lake elf.", "pub.txt")])
+    orch = _StubbedOrchestrator(_StubNoise(), _extractors(characters=_StubExtractor([aerin])),
+                                _OrderRecordingReconciler(_PARTY), prose=_RenamingProse())
+    out = orch.run(["pub.txt", "dm.txt"], _config(player_map=_PARTY), exclude_sources=["dm.txt"])
+    assert "Aerin Wakestrider the Bold*" in out.restricted
+    assert "Aerin Wakestrider the Bold is Colin's player character." in out.restricted
+
+
+def test_render_wiki_is_told_there_is_no_party_for_a_config_that_declares_no_one(
+        patched_parse_multi, monkeypatch):
+    # The gate itself: {"Sam": []} is truthy but declares nobody, so mark_pcs must be False on
+    # BOTH render calls (independent of the player links cleared elsewhere).
+    calls = []
+    real = orchestrator.render_wiki
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs.get("mark_pcs"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(orchestrator, "render_wiki", spy)
+    orch = _StubbedOrchestrator(_StubNoise(), _extractors(), _StubReconciler())
+    orch.run(["pub.txt", "dm.txt"], _config(player_map={"Sam": []}), exclude_sources=["dm.txt"])
+    assert calls == [False, False]
+    calls.clear()
+    orch.run(["pub.txt", "dm.txt"], _config(player_map=_PARTY), exclude_sources=["dm.txt"])
+    assert calls == [True, True]

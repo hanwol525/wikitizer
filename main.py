@@ -107,9 +107,11 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--no-player-map", action="store_true",
-        help="Run WITHOUT a declared party. The player map is normally REQUIRED (build it "
-             "with scripts/build_player_map.py); this is a deliberate opt-out for a "
-             "party-less/test run, and PCs may then duplicate or be mis-attributed.",
+        help="Allow a run with NO declared party. The player map is normally REQUIRED (build "
+             "it with scripts/build_player_map.py) and a run without one hard-stops; this skips "
+             "that stop for a party-less/test run, where PCs may duplicate or be mis-attributed "
+             "and no PC is marked in the wiki. It does not ignore a map that exists: if the "
+             "--player-map file is present it is still loaded and used.",
     )
     args = parser.parse_args(argv)
     # Fail cheap: an existing-directory --output would only blow up at write_text time,

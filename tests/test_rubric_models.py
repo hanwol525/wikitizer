@@ -17,6 +17,7 @@ def _sub(**over):
 
 def _result(**over):
     base = dict(
+        overview="1 fail; 2 of 3 applicable criteria pass.",
         wof="w.md",
         graded_at=datetime(2026, 9, 23, 14, 32, 10, tzinfo=timezone.utc),
         graders=[ModelGrader(name="qwen/qwen3-8b", provider="openrouter", temperature=0.6,
@@ -53,7 +54,7 @@ def test_extra_forbidden_everywhere():
 
 def test_eval_const_and_schema_version():
     r = _result()
-    assert r.eval == "rubric" and r.schema_version == "1.0"
+    assert r.eval == "rubric" and r.schema_version == "1.2"
 
 
 def test_full_round_trip_is_stable():
@@ -72,3 +73,12 @@ def test_both_nullable_subscore_scores_serialize():
     d = r.model_dump(mode="json", by_alias=True)
     assert d["summary"]["presence"]["score"] is None
     assert d["summary"]["sourcing"]["score"] is None
+
+
+def test_overview_is_required_non_empty_and_dumps_first():
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        _result(overview="")
+    assert next(iter(_result().model_dump(mode="json", by_alias=True))) == "overview"
